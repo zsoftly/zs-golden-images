@@ -1,8 +1,8 @@
 {
   "syver": {
-    "version": "0.15.1",
-    "url": "https://github.com/krameff/syver/releases/download/v0.15.1/syver-linux-amd64",
-    "sha256": "adad9b1902d745c6ed3e11ce50d13da6f6607fb8db34d2ebe5ec17285f7713ba"
+    "version": "0.21.0",
+    "url": "https://github.com/krameff/syver/releases/download/v0.21.0/syver-linux-amd64",
+    "sha256": "2eb59b47d66022b34e19df2b9a661676688e383d5ee483eddfb0c0c7cf690297"
   },
   "profiles": {
     "debian-13": {

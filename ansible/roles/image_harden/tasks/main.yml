@@ -29,6 +29,25 @@
       difok = 2
       maxrepeat = 3
       enforce_for_root
+- name: Set Debian 13 CloudStack password dictionary and sequence policy
+  when: golden_profile == 'debian-13' and golden_target == 'cloudstack-kvm'
+  block:
+    - name: Ensure the password quality drop-in directory exists
+      ansible.builtin.file:
+        path: /etc/security/pwquality.conf.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Enable password dictionary and sequence checks
+      ansible.builtin.copy:
+        dest: /etc/security/pwquality.conf.d/60-zs-golden-images.conf
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          maxsequence = 3
+          dictcheck = 1
 - name: Configure default local account aging
   ansible.builtin.lineinfile:
     path: /etc/login.defs

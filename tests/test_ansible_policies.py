@@ -29,12 +29,36 @@ class ImagePolicyTests(unittest.TestCase):
         data = task('image_configure', 'Install shared image packages without starting services')['ansible.builtin.apt']
         env = jinja2.nativetypes.NativeEnvironment(undefined=jinja2.StrictUndefined)
         template = env.from_string(data['name'])
-        vm = template.render(golden_target='cloudstack-kvm')
-        lxc = template.render(golden_target='proxmox-lxc')
+        vm = template.render(golden_target='cloudstack-kvm', golden_profile='debian-13')
+        lxc = template.render(golden_target='proxmox-lxc', golden_profile='debian-13')
         for package in ('cloud-guest-utils', 'e2fsprogs'):
             self.assertIn(package, vm)
             self.assertNotIn(package, lxc)
 
+    def test_debian_cloudstack_password_policy_installs_its_dictionary(self):
+        data = task('image_configure', 'Install shared image packages without starting services')['ansible.builtin.apt']
+        env = jinja2.nativetypes.NativeEnvironment(undefined=jinja2.StrictUndefined)
+        template = env.from_string(data['name'])
+        policy = task('image_harden', 'Set Debian 13 CloudStack password dictionary and sequence policy')
+        gate = env.from_string('{{ ' + policy['when'] + ' }}')
+        for profile in ('debian-13', 'ubuntu-26.04'):
+            for target in ('cloudstack-kvm', 'proxmox-kvm', 'proxmox-lxc'):
+                values = {'golden_profile': profile, 'golden_target': target}
+                enabled = profile == 'debian-13' and target == 'cloudstack-kvm'
+                self.assertEqual(gate.render(**values), enabled)
+                for package in ('cracklib-runtime', 'wamerican'):
+                    self.assertEqual(package in template.render(**values), enabled)
+
+    def test_runtime_vm_sysctl_checks_match_built_settings(self):
+        settings = ROOT / 'ansible/roles/image_harden/files/sysctl-vm.conf'
+        configured = {}
+        for line in settings.read_text().splitlines():
+            if line.strip() and not line.lstrip().startswith('#'):
+                key, value = line.split('=', 1)
+                configured[key.strip()] = value.strip()
+        checks = task('runtime_checks', 'Read VM kernel settings')['loop']
+        for check in checks:
+            self.assertEqual(configured[check['key']], check['value'])
 
     def test_ssh_include_rewrite_is_stable_on_second_pass(self):
         data = task('image_harden', 'Place drop-in policies before every existing SSH setting')['ansible.builtin.copy']
@@ -142,7 +166,8 @@ class ImagePolicyTests(unittest.TestCase):
         package_template = task('image_configure', 'Install shared image packages without starting services')['ansible.builtin.apt']['name']
         service_template = task('image_configure', 'Enable services for the next guest boot only')['loop']
         for target in ('cloudstack-kvm', 'proxmox-kvm', 'proxmox-lxc'):
-            packages = yaml.safe_load(env.from_string(package_template).render(golden_target=target))
+            packages = yaml.safe_load(env.from_string(package_template).render(
+                golden_target=target, golden_profile='debian-13'))
             services = yaml.safe_load(env.from_string(service_template).render(golden_target=target))
             for package in ('netplan.io', 'systemd-resolved'):
                 self.assertEqual(package in packages, target != 'proxmox-lxc')
