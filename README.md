@@ -196,7 +196,7 @@ The publisher creates a versioned path and refuses collisions. It uploads the si
 
 ## Experimental audit adapter
 
-The audit adapter runs separately from image assembly. It does not remediate the guest, reboot it, change SSH or sudo policy, or enroll an agent. It requests Level 1 server checks from pinned Ansible Lockdown audit content using Syver 0.15.1. Both upstream defaults enable Level 2, so the adapter explicitly forces Level 2 off. Heavy tests are disabled for the bounded pilot.
+The audit adapter runs separately from image assembly. It does not remediate the guest, reboot it, change SSH or sudo policy, or enroll an agent. It requests Level 1 server checks from pinned Ansible Lockdown audit content using Syver 0.21.0. Both upstream defaults enable Level 2, so the adapter explicitly forces Level 2 off. Heavy tests are disabled for the bounded pilot.
 
 The Debian audit targets benchmark 1.1.0. The pinned Debian remediation candidate targets 1.0.0; running it does not establish coverage of benchmark 1.1.0. Ubuntu audit and remediation candidate declare 1.0.0. The offline build invokes neither remediation candidate. The separate runtime remediation playbook requires scoped authorization and review of its preliminary tasks and control selections before use. See [audit/pins.json](audit/pins.json) for exact commits, executable checksum, enforced variables, and omitted checks.
 
@@ -226,7 +226,7 @@ To record an approved temporary build exception, rerun the report with a private
 ./scripts/report-audit.sh debian-13 "$EVIDENCE/raw.json" "$REPORT" "$EXCEPTIONS"
 ```
 
-Upstream sources: [Debian audit](https://github.com/ansible-lockdown/DEBIAN13-CIS-Audit/tree/1a02e81f141c9b86a8620daee62dd07ec3634d0a), [Ubuntu audit](https://github.com/ansible-lockdown/UBUNTU26-CIS-Audit/tree/30675914e43b3d3821094c5f675d1baa993dc061), and [Syver 0.15.1](https://github.com/krameff/syver/releases/tag/v0.15.1). Downloaded projects retain their licenses and notices in the bundle.
+Downloaded projects retain their licenses and notices in the bundle. [Debian audit](https://github.com/ansible-lockdown/DEBIAN13-CIS-Audit/tree/1a02e81f141c9b86a8620daee62dd07ec3634d0a) · [Ubuntu audit](https://github.com/ansible-lockdown/UBUNTU26-CIS-Audit/tree/30675914e43b3d3821094c5f675d1baa993dc061) · [Syver 0.21.0](https://github.com/krameff/syver/releases/tag/v0.21.0)
 
 ## Acceptance still required
 

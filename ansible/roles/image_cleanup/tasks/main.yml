@@ -125,6 +125,14 @@
     - /etc/dib-manifests
     - /etc/apt/apt.conf.d/99-zs-snapshot-validity
     - /var/lib/apt/lists
+- name: Require runtime APT date validation
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/99-zs-runtime-date
+    content: |
+      Acquire::Check-Date "true";
+    owner: root
+    group: root
+    mode: '0644'
 - name: Recreate package list directory
   ansible.builtin.file:
     path: /var/lib/apt/lists

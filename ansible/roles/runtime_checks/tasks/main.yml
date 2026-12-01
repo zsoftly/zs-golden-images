@@ -31,7 +31,12 @@
   loop:
     - {key: kernel.randomize_va_space, value: '2'}
     - {key: fs.suid_dumpable, value: '0'}
+    - {key: fs.protected_hardlinks, value: '1'}
+    - {key: kernel.dmesg_restrict, value: '1'}
+    - {key: kernel.kptr_restrict, value: '1'}
     - {key: net.ipv4.ip_forward, value: '0'}
+    - {key: net.ipv4.conf.all.forwarding, value: '0'}
+    - {key: net.ipv4.conf.default.forwarding, value: '0'}
     - {key: net.ipv4.conf.all.accept_redirects, value: '0'}
   register: golden_sysctl
   changed_when: false
