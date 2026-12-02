@@ -22,7 +22,7 @@ The artifact must be reviewed builder output whose candidate checksum matches. A
 
 ## VM smoke
 
-Set `SITE`, `CANDIDATE` and `EVIDENCE_RUN` to approved absolute private paths. After the live-test approval and runner drain:
+Set `SITE`, `CANDIDATE` and `EVIDENCE_RUN` to approved absolute private paths. After confirming the dedicated builder is isolated and its runner is drained:
 
 ```bash
 sudo env GOLDEN_APPLY=smoke python3 tests/native/vm_smoke.py \
@@ -37,7 +37,7 @@ Two sequential clones use disposable QCOW2 overlays, distinct metadata and SSH k
 
 Choose an explicit unused 65,536-ID host range through the private host inventory. Before extracting, the helper rejects overlap with `/etc/subuid`, `/etc/subgid`, host account/group IDs or live nonidentity UID/GID maps. It also refuses installed `newuidmap`/`newgidmap` helpers because LXC then requires a reserved root range. Resolve that operational prerequisite separately without changing allocations to force the smoke test through.
 
-After approval and drain, set `ID_BASE` and run one clone in a private mount namespace:
+After confirming the dedicated builder is isolated and its runner is drained, set `ID_BASE` and run one clone in a private mount namespace:
 
 ```bash
 sudo env GOLDEN_APPLY=smoke unshare --mount --propagation private -- \
