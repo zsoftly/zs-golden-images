@@ -2,7 +2,11 @@
 
 Build Debian 13 and Ubuntu 26.04 LTS images for CloudStack and Proxmox. OpenStack diskimage-builder assembles VM disks for both platforms. LXC distrobuilder assembles Proxmox container archives. Ansible configures and hardens each target.
 
-The active pipeline targets a dedicated, isolated bare-metal builder and does not allocate production Proxmox capacity. The manual CI workflow separates preflight, build, inspection and native smoke testing. Each installation requires its own approved host, invocation permissions and live verification; a passing candidate pipeline does not approve publication or production templates.
+The active pipeline runs on a dedicated, isolated bare-metal builder. The manual CI workflow separates preflight, build, inspection and native smoke testing. Each installation requires protected host configuration, invocation permissions, and live verification. Production template changes require separate authorization.
+
+## Operating authority
+
+The [operating authority](AGENTS.md) covers routine engineering through verified GitHub publication. Follow the protected builder and release acceptance requirements below.
 
 ## Common pipeline
 
@@ -59,14 +63,14 @@ Set `SITE` to the absolute private input path. Validation checks inputs without 
 ./scripts/pipeline.sh validate debian-13 proxmox-lxc "$SITE"
 ```
 
-Use `ubuntu-26.04` with its own matching input file. After the dedicated builder handoff and explicit live-build approval, set `CHECKOUT` to the approved absolute path of a root-owned, clean committed checkout on that host. Keep the checkout and its parent directories protected from writes by other users. Run as root:
+Use `ubuntu-26.04` with its own matching input file. After the dedicated builder handoff, set `CHECKOUT` to the reviewed absolute path of a root-owned, clean committed checkout on that host. Keep the checkout and its parent directories protected from writes by other users. Run as root:
 
 ```bash
 cd -- "$CHECKOUT"
 GOLDEN_APPLY=build ./scripts/pipeline.sh build debian-13 cloudstack-kvm "$SITE"
 ```
 
-The active builder requires an amd64 Linux host, root, the Ansible-installed dedicated-builder marker, and native debootstrap support for the selected release. It refuses Proxmox hosts, serializes builds with a lock, and creates a new workspace for each profile, target, and version. Existing version workspaces are retained and rejected, including failed attempts; inspect them before separately authorized cleanup.
+The active builder requires an amd64 Linux host, root, the Ansible-installed dedicated-builder marker, and native debootstrap support for the selected release. It refuses Proxmox hosts, serializes builds with a lock, and creates a new workspace for each profile, target, and version. Existing version workspaces are retained and rejected, including failed attempts; inspect pipeline-owned workspaces before cleanup.
 
 The pipeline rechecks repository metadata, records source and builder inputs, and produces a candidate manifest beside the artifact. Bootstrap installs hash-locked Python dependencies and SHA256-pinned Ansible collection archives. Each build checks the reviewed locks, installed Python inventory, installed collection contents, and builder executable hashes against the recorded toolchain. VM builds select classic sudo through a private build path and verify that `sudo -E` preserves the required build variables; the host's sudo alternative and policy stay unchanged. That toolchain record is included in candidate provenance. A completed candidate exits with status `2` because live compatibility and security acceptance remain outstanding. Status `0` from input validation is not an image-build result. No pipeline build command signs, publishes, or imports a production template.
 
@@ -74,7 +78,7 @@ The pipeline rechecks repository metadata, records source and builder inputs, an
 
 The optional [manual CI workflow](docs/manual-ci.md) runs preflight, build, inspect and native smoke jobs through a root-owned approval registry. Protected stage receipts permit retries without rebuilding a verified candidate. The three-target dispatcher requires fleet review of all 24 exact commands before activation.
 
-Continue code, unit tests, static checks, Ansible roles, and setup documentation while infrastructure preparation is pending. The infrastructure owner supplies the dedicated server, private inventory, workspace filesystem, isolated network, and verified access. Obtain approval after that handoff before installing the builder or starting live image builds.
+Continue code, unit tests, static checks, Ansible roles, and setup documentation while infrastructure preparation is pending. The infrastructure owner supplies the dedicated server, private inventory, workspace filesystem, isolated network, and verified access. After that handoff, use the standing operating authority to install the builder and start live image builds while preserving the protected invocation and evidence gates.
 
 Keep site configuration, credentials, raw audits, build logs, and acceptance evidence outside this public checkout. Generic images contain no organization staff keys, enrollment credentials, or enrolled Wazuh identity. Managed enrollment and access policy belong to authorized provisioning; customer images require customer-supplied settings or an explicit managed-service agreement.
 
@@ -92,7 +96,7 @@ ansible-playbook -i "$INVENTORY" -e "@$BUILDER_VARS" --list-hosts ansible/playbo
 ansible-playbook -i "$INVENTORY" -e "@$BUILDER_VARS" --syntax-check ansible/playbooks/20-bootstrap-builder.yml
 ```
 
-Inspect the host list before installation. The bootstrap rejects check mode because its tool installation cannot provide a reliable simulation. After the server handoff and installation approval:
+Inspect the host list before installation. The bootstrap rejects check mode because its tool installation cannot provide a reliable simulation. After the server handoff:
 
 ```bash
 GOLDEN_APPLY=bootstrap ansible-playbook -i "$INVENTORY" -e "@$BUILDER_VARS" ansible/playbooks/20-bootstrap-builder.yml
@@ -118,7 +122,7 @@ Cleanup captures package versions, removes build identities and temporary state,
 
 Cleanup replaces private build snapshot sources with signed public distribution update repositories in the final image. The pinned build package selection therefore differs from the intentionally current repositories used for later guest patching.
 
-Runtime playbooks operate only on explicitly authorized `golden_candidates` inventory entries. They are held until the dedicated environment is ready and live work is approved. Set `RUNTIME_INVENTORY` and `RUNTIME_VARS` to private files naming the exact disposable guests and target policy:
+Runtime playbooks operate only on explicitly authorized `golden_candidates` inventory entries. They run only after the dedicated environment is ready and the protected runtime inputs identify disposable guests and target policy. Set `RUNTIME_INVENTORY` and `RUNTIME_VARS` to private files naming those exact guests and policy:
 
 ```bash
 GOLDEN_APPLY=verify ansible-playbook -i "$RUNTIME_INVENTORY" -e "@$RUNTIME_VARS" ansible/playbooks/40-verify-runtime.yml
@@ -136,7 +140,7 @@ Prepare the pinned role into a new absolute `ROLE_DIR` outside the checkout with
 ./scripts/prepare-remediation.sh debian-13 "$ROLE_DIR"
 ```
 
-After live remediation approval, the private runtime variables must supply the role directory, benchmark version, reviewed rule settings and exceptions, recovery-test reference, and firewall-review confirmation. The playbook requires an explicit decision for rule `5_2_4` and a reason for each disabled selected rule. Review the pinned role's other defaults before execution. Run the guarded adapter on the configured builder/controller; it supplies the required `level1-server` tag and the Ansible collection search path. Both private paths must be absolute:
+For live remediation, the private runtime variables must supply the role directory, benchmark version, reviewed rule settings and exceptions, recovery-test reference, and firewall-review confirmation. The playbook requires an explicit decision for rule `5_2_4` and a reason for each disabled selected rule. Review the pinned role's other defaults before execution. Run the guarded adapter on the configured builder/controller; it supplies the required `level1-server` tag and the Ansible collection search path. Both private paths must be absolute:
 
 ```bash
 GOLDEN_APPLY=remediate ./scripts/run-remediation.sh "$RUNTIME_INVENTORY" "$RUNTIME_VARS"
@@ -158,7 +162,7 @@ python3 scripts/release.py inspect "$CANDIDATE"
 
 This validates artifact checksums and format-specific structure, not successful boot or compatibility. VM inspection requires `qemu-img`. LXC inspection checks the rootfs archive and captured identities. It requires the archive root to be root-owned and mode `0755` so guest users can traverse `/`. It also requires an empty regular `etc/resolv.conf` and rejects a nonempty or nonregular `etc/resolv.conf.ORIG` when present.
 
-An authorized reviewer must sign a private approval JSON after reviewing real acceptance evidence. The approval uses `schema_version: 1`, the exact `candidate_sha256` and `artifact_sha256`, an unexpired `expires` date, and an `evidence` array of `{path, sha256}` entries. Each named check must have `status: passed` and an `evidence` array referring to those hashes. Evidence paths resolve relative to the approval file.
+An independent reviewer must sign a private acceptance JSON after reviewing real acceptance evidence. The signed acceptance uses `schema_version: 1`, the exact `candidate_sha256` and `artifact_sha256`, an unexpired `expires` date, and an `evidence` array of `{path, sha256}` entries. Each named check must have `status: passed` and an `evidence` array referring to those hashes. Evidence paths resolve relative to the acceptance file.
 
 - Common checks: `boot`, `clone_identity`, `network`, `dns`, `time`, `ansible_idempotency`, `patching`, `reboot`, `workload`, `rollback`, `secret_scan`, `vulnerability_scan`, `cis_coverage`, `cis_remediation`, and `wazuh_readiness`.
 - CloudStack checks: `cloud_init`, `guest_agent`, and `cloudstack_compatibility`.
@@ -168,11 +172,11 @@ An authorized reviewer must sign a private approval JSON after reviewing real ac
 - `cis_coverage` must reference a reviewed Level 1 Server assessment for the exact image and target. See the [CIS evidence format](docs/level-1-release.md#cis-level-1-evidence).
 - `secret_scan` must inspect `/etc/resolv.conf`, `/etc/resolv.conf.ORIG`, `/etc/.resolv.conf.systemd-resolved.bak`, and `/run/systemd/resolve/stub-resolv.conf` for inherited nameservers and search domains, including inside VM disks that format inspection does not mount.
 
-Do not manufacture passing entries to exercise the release path. JSON evidence reporting incomplete coverage, unverified provenance, or blocked promotion prevents approval regardless of its filename or acceptance check. Text evidence carrying the audit adapter's matching blocked markers also prevents approval. Reviewers assess the evidence; the script verifies signatures, identities, hashes, required fields, and release policy. The existing experimental audit report alone cannot satisfy this gate.
+Do not manufacture passing entries to exercise the release path. JSON evidence reporting incomplete coverage, unverified provenance, or blocked promotion prevents acceptance regardless of its filename or acceptance check. Text evidence carrying the audit adapter's matching blocked markers also prevents acceptance. Reviewers assess the evidence; the script verifies signatures, identities, hashes, required fields, and release policy. The existing experimental audit report alone cannot satisfy this gate.
 
-Obtain the expected reviewer and signer fingerprints through the approved organizational process, independently of the candidate and its supplied signatures. They are trusted operator inputs: the CLI proves cryptographic binding to those keys, not organizational authorization or separation of duties. Protect the invoking account, keyring, and any automation supplying those arguments. Perform approval and signing in an approved release environment outside the builder; keep private review and signing keys off the builder.
+Obtain the expected reviewer and signer fingerprints through the approved organizational process, independently of the candidate and its supplied signatures. They are trusted operator inputs: the CLI proves cryptographic binding to those keys, not organizational authorization or separation of duties. Protect the invoking account, keyring, and any automation supplying those arguments. Perform acceptance and signing in an approved release environment outside the builder; keep private review and signing keys off the builder.
 
-Set `APPROVAL` and `APPROVAL_SIGNATURE` to the private reviewed document and detached signature, `REVIEWER` and `SIGNER` to full trusted OpenPGP fingerprints, and `GPG_HOME` to the private keyring. `RELEASE_DIR` must be a new absolute directory outside the checkout. After acceptance approval:
+Set `APPROVAL` and `APPROVAL_SIGNATURE` to the private reviewed document and detached signature, `REVIEWER` and `SIGNER` to full trusted OpenPGP fingerprints, and `GPG_HOME` to the private keyring. `RELEASE_DIR` must be a new absolute directory outside the checkout. After signed acceptance:
 
 ```bash
 python3 scripts/release.py check "$CANDIDATE" "$APPROVAL" "$APPROVAL_SIGNATURE" --reviewer "$REVIEWER" --gpg-home "$GPG_HOME"
@@ -182,11 +186,11 @@ python3 scripts/release.py verify "$RELEASE_DIR" --signer "$SIGNER" --gpg-home "
 
 Preparation copies the artifact and writes sanitized release metadata, `SHA256SUMS`, and a detached signature. Private raw audit and acceptance evidence are not included. Keep signing keys outside the source tree and images. Verify the independently trusted signer and checksums before every import, including rollback to an earlier approved version.
 
-Use [GitHub Releases](docs/level-1-release.md#github-releases) to distribute public image files. Stage a draft from the signed bundle, then publish the verified draft when approved. The release process runs outside the candidate builder.
+Use [GitHub Releases](docs/level-1-release.md#github-releases) to distribute public image files. Stage a draft from the signed bundle, then publish the verified draft after the release-tool checks pass. The standing authority covers this GitHub publication. The release process runs outside the candidate builder.
 
 For private distribution, the S3 publisher requires a private destination JSON with `endpoint_url`, `bucket`, `prefix`, `region`, `canada_storage_approved: true`, and `conditional_writes_verified: true`. Infra verifies Canadian storage, conditional writes, object versioning, and checksum upload and readback before setting these flags. Configure credentials through the AWS CLI's approved credential provider.
 
-After separate release/publication approval, set `DESTINATION` to that private file:
+Object-storage publication is outside the standing authority. After the required infrastructure authorization, set `DESTINATION` to that private file:
 
 ```bash
 GOLDEN_APPLY=publish python3 scripts/release.py publish "$RELEASE_DIR" "$DESTINATION" --signer "$SIGNER" --gpg-home "$GPG_HOME"
@@ -245,7 +249,7 @@ The earlier Proxmox VM foundation is retained for reference and transition. It i
 5. Guest cleanup removes machine identity, build keys, logs, generated network configuration, and cloud-init state. Packer stops the guest, removes build-time cloud-init settings, and converts it to a template.
 6. Test a separate disposable clone before promotion. Reserve its ID independently of the seed and template IDs.
 
-The seed remains available for later builds. Each build requires a new final template ID and version. The scripts never overwrite an existing ID or automatically delete a failed build. Inspect partial resources before any separately authorized cleanup.
+The seed remains available for later builds. Each build requires a new final template ID and version. The scripts never overwrite an existing ID or automatically delete a failed build. Inspect partial pipeline-owned resources before cleanup.
 
 ### Legacy validation
 

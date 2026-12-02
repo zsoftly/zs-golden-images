@@ -27,7 +27,7 @@ Run publishing from the approved release environment with the authenticated GitH
      --signer "$SIGNER" --gpg-home "$GPG_HOME"
    ```
 
-2. After approval to release publicly, designate one operator to publish the draft. Keep other editors and automation off that draft and its tag until verification finishes. GitHub exposes separate verification and publication requests and keeps drafts editable until publication. The command checks the bundle before publication and confirms the published tag, immutability, and assets afterwards. [GitHub release API](https://docs.github.com/en/rest/releases/releases) · [GitHub release asset API](https://docs.github.com/en/rest/releases/assets)
+2. After the independently signed acceptance validates, designate one operator to publish the draft. Publish under the standing operating authority using the verified bundle from the trusted release signer. Keep other editors and automation off that draft and its tag until verification finishes. GitHub exposes separate verification and publication requests and keeps drafts editable until publication. The command checks the bundle before publication and confirms the published tag, immutability, and assets afterwards. [GitHub release API](https://docs.github.com/en/rest/releases/releases) · [GitHub release asset API](https://docs.github.com/en/rest/releases/assets)
 
    ```bash
    GOLDEN_APPLY=publish python3 scripts/release.py publish-github "$RELEASE_DIR" \
