@@ -102,6 +102,39 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertEqual(second.stdout, '')
             self.assertEqual(calls.read_text(), 'call')
 
+    def test_faillock_skips_the_failure_line_after_a_good_password(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            'place_faillock', ROOT / 'ansible/roles/image_harden/files/place_faillock.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = (
+            'auth\t[success=1 default=ignore]\tpam_unix.so nullok\n'
+            'auth\trequisite\t\t\tpam_deny.so\n'
+            'auth\trequired\t\t\tpam_permit.so\n')
+        stacked = module.auth_stack(original)
+        self.assertTrue(stacked.startswith('auth requisite pam_faillock.so preauth\n'))
+        unix_at = stacked.index('pam_unix.so')
+        fail_at = stacked.index('auth [default=die] pam_faillock.so authfail')
+        success_at = stacked.index('auth sufficient pam_faillock.so authsucc')
+        deny_at = stacked.index('pam_deny.so')
+        self.assertLess(unix_at, fail_at)
+        self.assertLess(fail_at, success_at)
+        self.assertLess(success_at, deny_at)
+        self.assertIn('success=1', stacked)
+        self.assertEqual(module.auth_stack(stacked), stacked)
+        account = module.account_stack('account\trequired\t\t\tpam_permit.so\n')
+        self.assertTrue(account.startswith('account required pam_faillock.so\n'))
+
+    def test_firewall_unit_waits_for_a_writable_root(self):
+        block = task('image_harden', 'Apply the VM firewall on first boot')
+        content = next(item for item in block['block']
+                       if item['name'] == 'Install the firewall boot unit')['ansible.builtin.copy']['content']
+        self.assertNotIn('DefaultDependencies=no', content)
+        self.assertIn('After=systemd-remount-fs.service local-fs.target', content)
+        self.assertIn('ufw status | grep -q "22/tcp" || ufw allow 22/tcp', content)
+        self.assertEqual(block['when'], "golden_target != 'proxmox-lxc'")
+
     def test_ssh_root_policy_is_target_specific(self):
         data = task('image_harden', 'Install the key-only SSH baseline')['ansible.builtin.copy']
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)

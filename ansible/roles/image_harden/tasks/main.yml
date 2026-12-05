@@ -313,32 +313,10 @@
     content: |
       deny = 4
       unlock_time = 900
-- name: Enable pam_faillock in the common stacks
-  ansible.builtin.shell: |
-    set -eu
-    changed=0
-    prepend() {
-      file=$1
-      line=$2
-      if ! grep -qxF "$line" "$file"; then
-        printf '%s\n%s\n' "$line" "$(cat "$file")" > "$file"
-        changed=1
-      fi
-    }
-    append() {
-      file=$1
-      line=$2
-      if ! grep -qxF "$line" "$file"; then
-        printf '%s\n' "$line" >> "$file"
-        changed=1
-      fi
-    }
-    prepend /etc/pam.d/common-auth 'auth requisite pam_faillock.so preauth'
-    append /etc/pam.d/common-auth 'auth [default=die] pam_faillock.so authfail'
-    prepend /etc/pam.d/common-account 'account required pam_faillock.so'
-    test "$changed" = 0 || printf 'changed\n'
+- name: Place pam_faillock around pam_unix
+  ansible.builtin.script: place_faillock.py
   register: golden_faillock
-  changed_when: "'changed' in golden_faillock.stdout_lines"
+  changed_when: "'changed' in golden_faillock.stdout"
 - name: Remove nullok from pam_unix
   ansible.builtin.shell: |
     set -eu
@@ -570,18 +548,13 @@
         content: |
           [Unit]
           Description=Apply the golden image firewall
-          DefaultDependencies=no
-          Before=network-pre.target ssh.service
-          Wants=network-pre.target
+          After=systemd-remount-fs.service local-fs.target
+          Before=network-pre.target ufw.service ssh.service
           ConditionPathExists=/usr/sbin/ufw
 
           [Service]
           Type=oneshot
-          ExecStart=/usr/sbin/ufw default deny incoming
-          ExecStart=/usr/sbin/ufw default deny routed
-          ExecStart=/usr/sbin/ufw default allow outgoing
-          ExecStart=/usr/sbin/ufw allow 22/tcp
-          ExecStart=/usr/sbin/ufw --force enable
+          ExecStart=/bin/sh -ec 'ufw default deny incoming; ufw default deny routed; ufw default allow outgoing; ufw status | grep -q "22/tcp" || ufw allow 22/tcp; ufw --force enable'
           RemainAfterExit=yes
 
           [Install]
