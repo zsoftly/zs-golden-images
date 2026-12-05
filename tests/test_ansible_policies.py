@@ -169,10 +169,13 @@ class ImagePolicyTests(unittest.TestCase):
             packages = yaml.safe_load(env.from_string(package_template).render(
                 golden_target=target, golden_profile='debian-13'))
             services = yaml.safe_load(env.from_string(service_template).render(golden_target=target))
-            for package in ('netplan.io', 'systemd-resolved'):
+            for package in ('netplan.io', 'systemd-resolved', 'ufw', 'apparmor', 'apparmor-utils'):
                 self.assertEqual(package in packages, target != 'proxmox-lxc')
-            for service in ('systemd-networkd', 'systemd-resolved'):
+            for package in ('aide', 'aide-common', 'cron', 'libsss-sudo'):
+                self.assertIn(package, packages)
+            for service in ('systemd-networkd', 'systemd-resolved', 'apparmor'):
                 self.assertEqual(service in services, target != 'proxmox-lxc')
+            self.assertIn('cron', services)
 
     def test_build_dns_is_preserved_privately_around_package_installation(self):
         names = [item['name'] for item in tasks('image_configure')]

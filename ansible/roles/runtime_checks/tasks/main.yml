@@ -6,7 +6,7 @@
 - name: Require effective key-only administrative access
   ansible.builtin.assert:
     that:
-      - "'permitrootlogin no' in golden_sshd.stdout_lines"
+      - "('permitrootlogin ' ~ ('prohibit-password' if golden_target == 'proxmox-lxc' else 'no')) in golden_sshd.stdout_lines"
       - "'passwordauthentication no' in golden_sshd.stdout_lines"
       - "'kbdinteractiveauthentication no' in golden_sshd.stdout_lines"
       - "'maxauthtries 4' in golden_sshd.stdout_lines"
@@ -38,6 +38,15 @@
     - {key: net.ipv4.conf.all.forwarding, value: '0'}
     - {key: net.ipv4.conf.default.forwarding, value: '0'}
     - {key: net.ipv4.conf.all.accept_redirects, value: '0'}
+    - {key: net.ipv4.conf.all.rp_filter, value: '1'}
+    - {key: net.ipv4.conf.default.rp_filter, value: '1'}
+    - {key: net.ipv6.conf.all.accept_ra, value: '0'}
+    - {key: net.ipv6.conf.default.accept_ra, value: '0'}
+    - {key: net.ipv6.conf.all.accept_redirects, value: '0'}
+    - {key: net.ipv6.conf.default.accept_redirects, value: '0'}
+    - {key: net.ipv6.conf.all.accept_source_route, value: '0'}
+    - {key: net.ipv6.conf.default.accept_source_route, value: '0'}
+    - {key: kernel.apparmor_restrict_unprivileged_unconfined, value: '1'}
   register: golden_sysctl
   changed_when: false
   failed_when: golden_sysctl.stdout != item.value
