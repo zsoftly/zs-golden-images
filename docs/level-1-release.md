@@ -12,6 +12,17 @@ The coverage report has `coverage: complete`, `raw_provenance: verified`, `promo
 
 The `controls` object has one entry for each reviewed ID. Each result has `status` and `evidence_sha256`, which references supporting evidence in the signed approval. `passed` is the required result for applicable guest controls. Use `not_applicable` with a rationale and supporting evidence where a control does not apply. For LXC, `host_inherited` requires a rationale and evidence from the Proxmox host configuration tested with the image. An LXC assessment applies to that host configuration. The archive alone cannot establish host security on another cluster.
 
+## Assessed exceptions
+
+These outcomes are recorded in the coverage report. They are not scanner passes.
+
+- **2.1.23 listening ports** and **6.1.1.1.4 journal permissions** always print `Manual` from the pinned audit. Record `ss -lntu` showing only `sshd`, and the journal directory mode, as manual evidence.
+- **LXC host-owned controls** are kernel modules, sysctl, time synchronization, the firewall, temporary filesystem mounts, AppArmor, the bootloader, and disk partitioning. The guest does not set them. The report uses `host_inherited` with the Proxmox host evidence for the configuration tested with that image.
+- **LXC SSH root login** stays `prohibit-password` until `45-provision-lxc-admin.yml` installs the instance administrator and removes the temporary root key. VM images set `PermitRootLogin no`.
+- **Local password expiry checks** that require a password hash do not apply when the image has no local password. `login.defs` sets the aging defaults for any account created later. Cloud-init users are key-only.
+- **IPv6 router advertisements** are disabled on VM images. Guests take an IPv4 address by DHCP. Outbound traffic stays allowed, including metadata and the CloudStack virtual router. The firewall denies inbound and routed traffic and allows `22/tcp`.
+- A CloudStack key-only instance logs a virtual-router password warning because the router has no password to return. A Proxmox NoCloud seed can log a cloud-init deprecation warning. Neither warning is a failed boot. Acceptance still requires `cloud-init status` to finish, an IPv4 address, and SSH as the instance user.
+
 ## Proxmox VM acceptance
 
 The `proxmox-kvm` target uses diskimage-builder to create a QCOW2 disk. On a designated test Proxmox node, import that disk into a SeaBIOS VM and attach a NoCloud cloud-init drive. Set `ciupgrade=0` before the first boot of the acceptance clone so the assessment measures the packaged image. Test patching on a separate clone. Start the acceptance clone with a non-root user and an instance SSH public key. Verify boot, metadata, network configuration, guest-agent health, root SSH denial, and distinct clone identities. Record `proxmox_compatibility` evidence from that platform test. [Proxmox cloud-init guide](https://github.com/proxmox/pve-docs/blob/master/qm-cloud-init.adoc) · [Proxmox cloud-init implementation](https://github.com/proxmox/qemu-server/blob/master/src/PVE/QemuServer/Cloudinit.pm)

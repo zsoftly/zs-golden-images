@@ -8,10 +8,10 @@
 - name: Install shared image packages without starting services
   ansible.builtin.apt:
     name: >-
-      {{ ['ca-certificates', 'openssh-server', 'python3', 'sudo', 'iproute2', 'iputils-ping',
-          'rsyslog', 'libpam-pwquality']
+      {{ ['ca-certificates', 'openssh-server', 'python3', 'sudo', 'libsss-sudo', 'iproute2', 'iputils-ping',
+          'rsyslog', 'libpam-pwquality', 'cron', 'aide', 'aide-common']
          + (['cloud-init', 'cloud-guest-utils', 'e2fsprogs', 'qemu-guest-agent', 'chrony',
-             'netplan.io', 'systemd-resolved'] if golden_target != 'proxmox-lxc' else [])
+             'netplan.io', 'systemd-resolved', 'ufw', 'apparmor', 'apparmor-utils'] if golden_target != 'proxmox-lxc' else [])
          + (['cracklib-runtime', 'wamerican']
             if golden_profile == 'debian-13' and golden_target == 'cloudstack-kvm' else []) }}
     state: present
@@ -69,7 +69,7 @@
       - enable
       - --no-reload
       - "{{ item }}"
-  loop: "{{ ['ssh', 'rsyslog'] + (['chrony', 'systemd-networkd', 'systemd-resolved'] if golden_target != 'proxmox-lxc' else []) }}"
+  loop: "{{ ['ssh', 'rsyslog', 'cron'] + (['chrony', 'systemd-networkd', 'systemd-resolved', 'apparmor'] if golden_target != 'proxmox-lxc' else []) }}"
   register: golden_enable_service
   changed_when: "'Created symlink' in golden_enable_service.stderr"
 - name: Record source manifest provenance

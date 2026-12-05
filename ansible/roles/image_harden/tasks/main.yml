@@ -28,6 +28,7 @@
       minclass = 4
       difok = 2
       maxrepeat = 3
+      enforcing = 1
       enforce_for_root
 - name: Set Debian 13 CloudStack password dictionary and sequence policy
   when: golden_profile == 'debian-13' and golden_target == 'cloudstack-kvm'
@@ -98,15 +99,15 @@
   loop:
     - {path: /etc/passwd, group: root, mode: '0644'}
     - {path: /etc/group, group: root, mode: '0644'}
-    - {path: /etc/shadow, group: shadow, mode: '0640'}
-    - {path: /etc/gshadow, group: shadow, mode: '0640'}
+    - {path: /etc/shadow, group: root, mode: '0640'}
+    - {path: /etc/gshadow, group: root, mode: '0640'}
 - name: Record explicit incomplete hardening coverage
   ansible.builtin.copy:
     dest: /etc/golden-image-hardening.json
     owner: root
     group: root
     mode: '0644'
-    content: "{{ {'baseline': 'offline-l1-subset', 'cis_complete': false, 'acceptance_source': 'signed-release-metadata', 'target': golden_target, 'configured': ['ssh-key-only', 'password-quality', 'password-aging-defaults', 'root-password-lock', 'default-umask', 'account-file-permissions', 'core-dump-limit', 'password-history', 'sudo-session-logging', 'persistent-journal'] + (['vm-sysctl-baseline'] if golden_target != 'proxmox-lxc' else []), 'requires_runtime_evidence': ['effective-ssh-policy', 'service-health', 'pam-enforcement', 'complete-benchmark-audit'], 'host_owned': (['kernel-modules', 'sysctl', 'time-synchronization', 'bootloader', 'disk-partitioning'] if golden_target == 'proxmox-lxc' else []), 'provisioning_exceptions': (['root-key-only-until-instance-admin-provisioned'] if golden_target == 'proxmox-lxc' else []), 'unimplemented': ['full-benchmark-control-mapping', 'filesystem-layout', 'firewall-policy', 'auditd-rules', 'bootloader-policy', 'account-lockout']} | to_nice_json }}\n"
+    content: "{{ {'baseline': 'offline-l1-subset', 'cis_complete': false, 'acceptance_source': 'signed-release-metadata', 'target': golden_target, 'configured': ['ssh-key-only', 'password-quality', 'password-aging-defaults', 'root-password-lock', 'default-umask', 'account-file-permissions', 'core-dump-limit', 'password-history', 'sudo-session-logging', 'persistent-journal', 'account-lockout', 'login-banners', 'session-timeout', 'cron-access', 'journal-limits', 'coredump-storage'] + (['vm-sysctl-baseline', 'firewall', 'filesystem-mounts', 'module-denylist', 'apparmor', 'chrony-sources'] if golden_target != 'proxmox-lxc' else []), 'requires_runtime_evidence': ['effective-ssh-policy', 'service-health', 'pam-enforcement', 'complete-benchmark-audit'], 'host_owned': (['kernel-modules', 'sysctl', 'time-synchronization', 'bootloader', 'disk-partitioning', 'firewall', 'filesystem-mounts', 'apparmor'] if golden_target == 'proxmox-lxc' else []), 'provisioning_exceptions': (['root-key-only-until-instance-admin-provisioned'] if golden_target == 'proxmox-lxc' else []), 'manual_controls': ['2.1.23', '6.1.1.1.4'], 'unimplemented': ['auditd-rules', 'bootloader-policy']} | to_nice_json }}\n"
 - name: Register password-history PAM policy
   ansible.builtin.copy:
     dest: /usr/share/pam-configs/zs-pwhistory
@@ -171,6 +172,11 @@
       Storage=persistent
       Compress=yes
       ForwardToSyslog=yes
+      SystemMaxUse=1G
+      SystemKeepFree=500M
+      RuntimeMaxUse=200M
+      RuntimeKeepFree=50M
+      MaxFileSec=1month
 - name: Disable unneeded filesystem modules in VM guests only
   ansible.builtin.copy:
     dest: /etc/modprobe.d/60-zs-golden-images.conf
@@ -178,14 +184,410 @@
     group: root
     mode: '0644'
     content: |
-      install cramfs /bin/false
+      install cramfs /bin/true
       blacklist cramfs
-      install freevxfs /bin/false
+      install freevxfs /bin/true
       blacklist freevxfs
-      install hfs /bin/false
+      install hfs /bin/true
       blacklist hfs
-      install hfsplus /bin/false
+      install hfsplus /bin/true
       blacklist hfsplus
-      install jffs2 /bin/false
+      install jffs2 /bin/true
       blacklist jffs2
+      install usb-storage /bin/true
+      blacklist usb-storage
+      install firewire-core /bin/true
+      blacklist firewire-core
+      install dccp /bin/true
+      blacklist dccp
+      install sctp /bin/true
+      blacklist sctp
+      install rds /bin/true
+      blacklist rds
+      install tipc /bin/true
+      blacklist tipc
+      install atm /bin/true
+      blacklist atm
+      install can /bin/true
+      blacklist can
   when: golden_target != 'proxmox-lxc'
+- name: Keep container images from carrying VM module policy
+  ansible.builtin.file:
+    path: /etc/modprobe.d/60-zs-golden-images.conf
+    state: absent
+  when: golden_target == 'proxmox-lxc'
+- name: Write the SSH settings the benchmark reads from sshd_config
+  ansible.builtin.lineinfile:
+    path: /etc/ssh/sshd_config
+    regexp: "^(#\\s*)?{{ item.key }}\\b"
+    line: "{{ item.key }} {{ item.value }}"
+    owner: root
+    group: root
+    mode: '0600'
+  loop:
+    - {key: PermitRootLogin, value: "{{ 'prohibit-password' if golden_target == 'proxmox-lxc' else 'no' }}"}
+    - {key: PasswordAuthentication, value: 'no'}
+    - {key: KbdInteractiveAuthentication, value: 'no'}
+    - {key: PermitEmptyPasswords, value: 'no'}
+    - {key: HostbasedAuthentication, value: 'no'}
+    - {key: IgnoreRhosts, value: 'yes'}
+    - {key: X11Forwarding, value: 'no'}
+    - {key: AllowTcpForwarding, value: 'no'}
+    - {key: GSSAPIAuthentication, value: 'no'}
+    - {key: PermitUserEnvironment, value: 'no'}
+    - {key: MaxAuthTries, value: '4'}
+    - {key: MaxSessions, value: '10'}
+    - {key: MaxStartups, value: '10:30:60'}
+    - {key: LoginGraceTime, value: '60'}
+    - {key: ClientAliveInterval, value: '15'}
+    - {key: ClientAliveCountMax, value: '3'}
+    - {key: LogLevel, value: VERBOSE}
+    - {key: Banner, value: /etc/issue.net}
+    - {key: MACs, value: "hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256"}
+- name: Publish the authorized-use banner
+  ansible.builtin.copy:
+    dest: "{{ item }}"
+    owner: root
+    group: root
+    mode: '0644'
+    content: "Authorized users only. All activity may be monitored and reported.\n"
+  loop:
+    - /etc/issue
+    - /etc/issue.net
+    - /etc/motd
+- name: Remove dynamic MOTD lines that identify the guest OS
+  ansible.builtin.shell: |
+    set -eu
+    changed=0
+    for path in /etc/pam.d/sshd /etc/pam.d/login /etc/pam.d/su /etc/pam.d/gdm-password; do
+      if [ -f "$path" ] && grep -Eq 'pam_motd\.so.*motd=/run/motd\.dynamic' "$path"; then
+        sed -i -E '/pam_motd\.so.*motd=\/run\/motd\.dynamic/d' "$path"
+        changed=1
+      fi
+    done
+    test "$changed" = 0 || printf 'changed\n'
+  register: golden_motd
+  changed_when: "'changed' in golden_motd.stdout_lines"
+- name: Create the empty su restriction group
+  ansible.builtin.group:
+    name: nosugroup
+    state: present
+- name: Restrict su to the empty group
+  ansible.builtin.lineinfile:
+    path: /etc/pam.d/su
+    regexp: '^auth\s+required\s+pam_wheel\.so\s+use_uid\s+group='
+    line: auth required pam_wheel.so use_uid group=nosugroup
+- name: Set the default inactivity period for new local accounts
+  ansible.builtin.lineinfile:
+    path: /etc/default/useradd
+    regexp: '^INACTIVE='
+    line: INACTIVE=30
+- name: Set root shell umask to the benchmark value
+  ansible.builtin.lineinfile:
+    path: "{{ item }}"
+    regexp: '^umask\s+'
+    line: umask 0027
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - /root/.bashrc
+    - /root/.profile
+- name: Expire idle login sessions
+  ansible.builtin.copy:
+    dest: /etc/profile.d/90-zs-tmout.sh
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      TMOUT=900
+      readonly TMOUT
+      export TMOUT
+- name: Configure account lockout
+  ansible.builtin.copy:
+    dest: /etc/security/faillock.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      deny = 4
+      unlock_time = 900
+- name: Enable pam_faillock in the common stacks
+  ansible.builtin.shell: |
+    set -eu
+    changed=0
+    prepend() {
+      file=$1
+      line=$2
+      if ! grep -qxF "$line" "$file"; then
+        printf '%s\n%s\n' "$line" "$(cat "$file")" > "$file"
+        changed=1
+      fi
+    }
+    append() {
+      file=$1
+      line=$2
+      if ! grep -qxF "$line" "$file"; then
+        printf '%s\n' "$line" >> "$file"
+        changed=1
+      fi
+    }
+    prepend /etc/pam.d/common-auth 'auth requisite pam_faillock.so preauth'
+    append /etc/pam.d/common-auth 'auth [default=die] pam_faillock.so authfail'
+    prepend /etc/pam.d/common-account 'account required pam_faillock.so'
+    test "$changed" = 0 || printf 'changed\n'
+  register: golden_faillock
+  changed_when: "'changed' in golden_faillock.stdout_lines"
+- name: Remove nullok from pam_unix
+  ansible.builtin.shell: |
+    set -eu
+    changed=0
+    for path in /etc/pam.d/common-auth /etc/pam.d/common-account /etc/pam.d/common-password /etc/pam.d/common-session /usr/share/pam-configs/*; do
+      if [ -f "$path" ] && grep -q 'pam_unix.so' "$path" && grep -q 'nullok' "$path"; then
+        sed -i -E '/pam_unix\.so/s/[[:space:]]nullok\b//g' "$path"
+        changed=1
+      fi
+    done
+    test "$changed" = 0 || printf 'changed\n'
+  register: golden_nullok
+  changed_when: "'changed' in golden_nullok.stdout_lines"
+- name: Normalize aging on any packaged password hash
+  ansible.builtin.command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os
+        path = "/etc/shadow"
+        original = open(path).read().splitlines()
+        updated = []
+        changed = False
+        for line in original:
+            fields = line.split(":")
+            if len(fields) >= 7 and fields[1].startswith("$"):
+                if fields[4] in ("", "-1") or int(fields[4]) > 365:
+                    fields[4] = "365"
+                    changed = True
+                if fields[5] in ("",) or int(fields[5] or "0") < 7:
+                    fields[5] = "7"
+                    changed = True
+                if fields[6] in ("", "-1") or int(fields[6]) > 45:
+                    fields[6] = "30"
+                    changed = True
+            updated.append(":".join(fields))
+        if not changed:
+            raise SystemExit(0)
+        temporary = path + ".zs-tmp"
+        with open(temporary, "w") as handle:
+            handle.write("\n".join(updated) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, 0o640)
+        os.chown(temporary, 0, 0)
+        os.replace(temporary, path)
+        print("changed")
+  register: golden_shadow_aging
+  changed_when: "'changed' in golden_shadow_aging.stdout_lines"
+- name: Find account database backups
+  ansible.builtin.find:
+    paths: /etc
+    patterns:
+      - shadow-
+      - gshadow-
+    file_type: file
+    recurse: false
+  register: golden_account_backups
+- name: Protect account database backups
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    owner: root
+    group: root
+    mode: '0640'
+  loop: "{{ golden_account_backups.files }}"
+- name: Disable core dump storage
+  ansible.builtin.copy:
+    dest: /etc/systemd/coredump.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Coredump]
+      Storage=none
+- name: Create the core dump drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/coredump.conf.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+- name: Set the core dump process size
+  ansible.builtin.copy:
+    dest: /etc/systemd/coredump.conf.d/60-coredump.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      [Coredump]
+      ProcessSizeMax=0
+- name: Mask journal remote upload units
+  ansible.builtin.command:
+    argv: [systemctl, mask, --no-reload, "{{ item }}"]
+  loop:
+    - systemd-journal-remote.service
+    - systemd-journal-remote.socket
+  register: golden_mask_journal
+  changed_when: "'Created symlink' in golden_mask_journal.stderr"
+- name: Restrict cron and at to root
+  ansible.builtin.copy:
+    dest: "{{ item }}"
+    owner: root
+    group: root
+    mode: '0640'
+    content: "root\n"
+  loop:
+    - /etc/cron.allow
+    - /etc/at.allow
+- name: Remove cron and at deny lists
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/cron.deny
+    - /etc/at.deny
+- name: Restrict cron directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop:
+    - /etc/cron.d
+    - /etc/cron.hourly
+    - /etc/cron.daily
+    - /etc/cron.weekly
+    - /etc/cron.monthly
+    - /etc/cron.yearly
+- name: Restrict the system crontab
+  ansible.builtin.file:
+    path: /etc/crontab
+    owner: root
+    group: root
+    mode: '0600'
+- name: Mount temporary filesystems without execution on VMs
+  when: golden_target != 'proxmox-lxc'
+  block:
+    - name: Record noexec temporary filesystems in fstab
+      ansible.builtin.lineinfile:
+        path: /etc/fstab
+        regexp: '^tmpfs\s+{{ item }}\s+'
+        line: "tmpfs {{ item }} tmpfs nosuid,nodev,noexec 0 0"
+      loop:
+        - /tmp
+        - /dev/shm
+    - name: Install noexec mount units
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ item.name }}"
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description={{ item.description }}
+          Before=local-fs.target
+
+          [Mount]
+          What=tmpfs
+          Where={{ item.where }}
+          Type=tmpfs
+          Options=mode=1777,nosuid,nodev,noexec
+
+          [Install]
+          WantedBy=local-fs.target
+      loop:
+        - {name: tmp.mount, where: /tmp, description: Temporary directory}
+        - {name: dev-shm.mount, where: /dev/shm, description: Shared memory}
+    - name: Enable noexec mount units
+      ansible.builtin.command:
+        argv: [systemctl, enable, --no-reload, "{{ item }}"]
+      loop:
+        - tmp.mount
+        - dev-shm.mount
+      register: golden_tmp_mounts
+      changed_when: "'Created symlink' in golden_tmp_mounts.stderr"
+- name: Configure chrony sources on VMs
+  when: golden_target != 'proxmox-lxc'
+  block:
+    - name: Ensure chrony drops privileges
+      ansible.builtin.lineinfile:
+        path: /etc/chrony/chrony.conf
+        regexp: '^user\s+'
+        line: user _chrony
+    - name: Load the chrony source directory
+      ansible.builtin.lineinfile:
+        path: /etc/chrony/chrony.conf
+        regexp: '^sourcedir\s+'
+        line: sourcedir /etc/chrony/sources.d
+    - name: Create the chrony source directory
+      ansible.builtin.file:
+        path: /etc/chrony/sources.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Pin the chrony pool
+      ansible.builtin.copy:
+        dest: /etc/chrony/sources.d/pool.sources
+        owner: root
+        group: root
+        mode: '0644'
+        content: "pool time.nist.gov iburst maxsources 4\n"
+    - name: Pin the chrony servers
+      ansible.builtin.copy:
+        dest: /etc/chrony/sources.d/server.sources
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          server time-a-g.nist.gov iburst
+          server time-b-g.nist.gov iburst
+          server time-c-g.nist.gov iburst
+    - name: Mask systemd-timesyncd on VMs
+      ansible.builtin.command:
+        argv: [systemctl, mask, --no-reload, systemd-timesyncd.service]
+      register: golden_mask_timesyncd
+      changed_when: "'Created symlink' in golden_mask_timesyncd.stderr"
+- name: Apply the VM firewall on first boot
+  when: golden_target != 'proxmox-lxc'
+  block:
+    - name: Install the firewall boot unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/zs-ufw-baseline.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Apply the golden image firewall
+          DefaultDependencies=no
+          Before=network-pre.target ssh.service
+          Wants=network-pre.target
+          ConditionPathExists=/usr/sbin/ufw
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/sbin/ufw default deny incoming
+          ExecStart=/usr/sbin/ufw default deny routed
+          ExecStart=/usr/sbin/ufw default allow outgoing
+          ExecStart=/usr/sbin/ufw allow 22/tcp
+          ExecStart=/usr/sbin/ufw --force enable
+          RemainAfterExit=yes
+
+          [Install]
+          WantedBy=multi-user.target
+    - name: Enable the firewall boot unit
+      ansible.builtin.command:
+        argv: [systemctl, enable, --no-reload, zs-ufw-baseline.service]
+      register: golden_ufw_enable
+      changed_when: "'Created symlink' in golden_ufw_enable.stderr"
