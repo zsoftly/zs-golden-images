@@ -130,8 +130,11 @@ class ImagePolicyTests(unittest.TestCase):
         block = task('image_harden', 'Apply the VM firewall on first boot')
         content = next(item for item in block['block']
                        if item['name'] == 'Install the firewall boot unit')['ansible.builtin.copy']['content']
-        self.assertNotIn('DefaultDependencies=no', content)
-        self.assertIn('After=systemd-remount-fs.service local-fs.target', content)
+        self.assertIn('DefaultDependencies=no', content)
+        self.assertIn('After=systemd-remount-fs.service', content)
+        self.assertNotIn('local-fs.target', content)
+        self.assertIn('Before=network-pre.target ufw.service ssh.service', content)
+        self.assertIn('WantedBy=network-pre.target', content)
         self.assertIn('ufw status | grep -q "22/tcp" || ufw allow 22/tcp', content)
         self.assertEqual(block['when'], "golden_target != 'proxmox-lxc'")
 
