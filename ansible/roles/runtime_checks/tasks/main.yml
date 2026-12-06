@@ -27,6 +27,11 @@
 - name: Verify PAM password quality is active
   ansible.builtin.command: grep -E ^password.*pam_pwquality.so /etc/pam.d/common-password
   changed_when: false
+- name: Apply the late VM kernel settings before reading them
+  ansible.builtin.command:
+    argv: [systemctl, start, zs-sysctl-baseline.service]
+  changed_when: false
+  when: golden_target != 'proxmox-lxc'
 - name: Read VM kernel settings
   ansible.builtin.command:
     argv: [sysctl, -n, "{{ item.key }}"]
@@ -61,8 +66,9 @@
   loop:
     - /tmp
     - /dev/shm
+  register: golden_tmp_mount
   changed_when: false
-  failed_when: "'noexec' not in stdout or 'nosuid' not in stdout or 'nodev' not in stdout"
+  failed_when: "'noexec' not in golden_tmp_mount.stdout or 'nosuid' not in golden_tmp_mount.stdout or 'nodev' not in golden_tmp_mount.stdout"
   when: golden_target != 'proxmox-lxc'
 - name: Require temporary filesystem records in fstab
   ansible.builtin.command:
