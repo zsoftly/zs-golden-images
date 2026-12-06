@@ -155,6 +155,69 @@ def cis_benchmark(profile):
     return {"family": "CIS", "profile": profile, "version": version, "level": 1, "system_type": "Server"}
 
 
+CLEARED_VENDOR_STATUS = {"not-affected", "fixed-in-installed-version"}
+MATERIAL_VENDOR_SEVERITY = {"critical", "high"}
+
+
+def verify_vulnerability_scan(scan, checks, reports):
+    require(isinstance(scan.get("tool"), str) and scan["tool"] and
+            isinstance(scan.get("version"), str) and scan["version"] and
+            bool(re.fullmatch(r"[0-9a-f]{64}", scan.get("database_sha256", ""))) and
+            scan.get("report_sha256") in checks["vulnerability_scan"]["evidence"] and
+            scan.get("sbom_sha256") in checks["vulnerability_scan"]["evidence"],
+            "Missing scanner identity, database hash, full report, or SBOM")
+    database_date = datetime.date.fromisoformat(scan.get("database_updated", ""))
+    age = (datetime.datetime.now(datetime.timezone.utc).date() - database_date).days
+    require(0 <= age <= 7, "Scanner database must be no older than seven days")
+    require(type(scan.get("fixable_critical")) is int and scan["fixable_critical"] == 0 and
+            type(scan.get("fixable_high")) is int and scan["fixable_high"] == 0,
+            "Every fixable critical and high finding must be patched before release")
+    residuals = scan.get("residual_findings", [])
+    require(isinstance(residuals, list), "Residual findings must be a list")
+    require(type(scan.get("critical")) is int and type(scan.get("high")) is int,
+            "Critical and high counts must be integers")
+    require(scan["critical"] == sum(item.get("severity") == "critical" for item in residuals) and
+            scan["high"] == sum(item.get("severity") == "high" for item in residuals),
+            "Residual register must account for every critical and high finding")
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    for item in residuals:
+        require(isinstance(item, dict), "Residual finding must be an object")
+        require(bool(re.fullmatch(r"CVE-\d{4}-\d{4,}", item.get("cve", ""))) and
+                isinstance(item.get("package"), str) and item["package"].strip() and
+                item.get("severity") in {"critical", "high"} and
+                isinstance(item.get("vendor_status"), str) and item["vendor_status"].strip() and
+                isinstance(item.get("vendor_severity"), str) and item["vendor_severity"].strip() and
+                isinstance(item.get("justification"), str) and item["justification"].strip() and
+                isinstance(item.get("mitigation"), str) and item["mitigation"].strip(),
+                f"Residual finding is missing its register fields: {item.get('cve')}")
+        require(item.get("fix_available") is False and item.get("actively_exploited") in {True, False},
+                f"Residual finding must record fix and exploitation status: {item.get('cve')}")
+        reviewed = datetime.date.fromisoformat(item.get("review_date", ""))
+        expires = datetime.date.fromisoformat(item.get("expires", ""))
+        require(reviewed <= today <= expires, f"Residual finding review is missing or expired: {item.get('cve')}")
+        needs_acceptance = (item["actively_exploited"] is True or
+                            (item["severity"] == "critical" and
+                             item["vendor_severity"].lower() in MATERIAL_VENDOR_SEVERITY and
+                             item["vendor_status"] not in CLEARED_VENDOR_STATUS))
+        if needs_acceptance:
+            require(item.get("accepted") is True,
+                    f"Unresolved critical or exploited finding needs explicit approval: {item.get('cve')}")
+    report = reports.get(scan["report_sha256"])
+    if isinstance(report, dict) and isinstance(report.get("Results"), list):
+        observed = {"critical": 0, "high": 0, "fixable_critical": 0, "fixable_high": 0}
+        for result in report["Results"]:
+            for vuln in result.get("Vulnerabilities") or []:
+                severity = str(vuln.get("Severity", "")).lower()
+                if severity not in {"critical", "high"}:
+                    continue
+                observed[severity] += 1
+                if vuln.get("FixedVersion"):
+                    observed["fixable_" + severity] += 1
+        require(observed["critical"] == scan["critical"] and observed["high"] == scan["high"] and
+                observed["fixable_critical"] == 0 and observed["fixable_high"] == 0,
+                "Full vulnerability report does not match the residual register")
+
+
 def verify_cis_coverage(data, checks, reports):
     coverage = checks["cis_coverage"]["evidence"]
     require(len(coverage) == 1, "Supply one reviewed CIS coverage report")
@@ -242,18 +305,7 @@ def approval(candidate_path, approval_path, signature, reviewer, home):
                 and result["evidence"] and set(result["evidence"]) <= hashes,
                 f"Acceptance check has no passing bound evidence: {name}")
     verify_cis_coverage(data, checks, reports)
-    scan = accepted.get("vulnerability_scan", {})
-    require(isinstance(scan.get("tool"), str) and scan["tool"] and
-            isinstance(scan.get("version"), str) and scan["version"] and
-            bool(re.fullmatch(r"[0-9a-f]{64}", scan.get("database_sha256", ""))) and
-            scan.get("report_sha256") in checks["vulnerability_scan"]["evidence"],
-            "Missing scanner identity, database hash or bound report")
-    database_date = datetime.date.fromisoformat(scan.get("database_updated", ""))
-    age = (datetime.datetime.now(datetime.timezone.utc).date() - database_date).days
-    require(0 <= age <= 7, "Scanner database must be no older than seven days")
-    require(type(scan.get("critical")) is int and scan["critical"] == 0 and
-            type(scan.get("high")) is int and scan["high"] == 0,
-            "Release policy requires zero critical and high findings")
+    verify_vulnerability_scan(accepted.get("vulnerability_scan", {}), checks, reports)
     inspect_artifact(artifact, data["target"])
     return data, artifact, accepted
 

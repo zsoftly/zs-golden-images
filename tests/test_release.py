@@ -58,7 +58,8 @@ class ReleaseTests(unittest.TestCase):
                        for name in release.COMMON_CHECKS | release.TARGET_CHECKS["proxmox-lxc"]},
             "vulnerability_scan": {"tool": "fixture", "version": "1", "database_sha256": "b" * 64,
                                    "database_updated": str(today), "report_sha256": evidence_hash,
-                                   "critical": 0, "high": 0},
+                                   "sbom_sha256": evidence_hash, "fixable_critical": 0, "fixable_high": 0,
+                                   "critical": 0, "high": 0, "residual_findings": []},
         }
         self.approval = self.root / "approval.json"
         self.write(self.approval, self.accepted)
@@ -98,6 +99,7 @@ class ReleaseTests(unittest.TestCase):
         for check in self.accepted["checks"].values():
             check["evidence"] = [evidence_hash]
         self.accepted["vulnerability_scan"]["report_sha256"] = evidence_hash
+        self.accepted["vulnerability_scan"]["sbom_sha256"] = evidence_hash
         self.write(self.approval, self.accepted)
 
     def check(self):
@@ -218,9 +220,37 @@ class ReleaseTests(unittest.TestCase):
             self.check()
 
     def test_high_vulnerabilities_block(self):
+        self.accepted["vulnerability_scan"]["fixable_high"] = 1
+        self.write(self.approval, self.accepted)
+        with self.assertRaisesRegex(ValueError, "fixable critical and high"):
+            self.check()
+
+    def test_unregistered_high_finding_is_rejected(self):
         self.accepted["vulnerability_scan"]["high"] = 1
         self.write(self.approval, self.accepted)
-        with self.assertRaisesRegex(ValueError, "zero critical"):
+        with self.assertRaisesRegex(ValueError, "Residual register"):
+            self.check()
+
+    def test_vendor_minor_residual_is_registered_without_acceptance(self):
+        today = self.accepted["vulnerability_scan"]["database_updated"]
+        self.accepted["vulnerability_scan"].update(critical=0, high=1, residual_findings=[{
+            "cve": "CVE-2026-60002", "package": "openssh-client", "severity": "high",
+            "vendor_status": "no-dsa", "vendor_severity": "minor", "fix_available": False,
+            "actively_exploited": False, "justification": "Debian trixie has no DSA and rates this minor.",
+            "mitigation": "The defect is client-side and only triggers if a server changes its host key during rekey.",
+            "review_date": today, "expires": "2027-03-06"}])
+        self.write(self.approval, self.accepted)
+        self.assertEqual(self.check()[0]["target"], "proxmox-lxc")
+
+    def test_unaccepted_vendor_critical_is_rejected(self):
+        today = self.accepted["vulnerability_scan"]["database_updated"]
+        self.accepted["vulnerability_scan"].update(critical=1, high=0, residual_findings=[{
+            "cve": "CVE-2026-102266", "package": "python3-jwt", "severity": "critical",
+            "vendor_status": "vulnerable", "vendor_severity": "high", "fix_available": False,
+            "actively_exploited": False, "justification": "Trixie is vulnerable and has no security update.",
+            "mitigation": "The package remains installed.", "review_date": today, "expires": "2027-03-06"}])
+        self.write(self.approval, self.accepted)
+        with self.assertRaisesRegex(ValueError, "explicit approval"):
             self.check()
 
     def test_expired_approval(self):

@@ -12,6 +12,22 @@ The coverage report has `coverage: complete`, `raw_provenance: verified`, `promo
 
 The `controls` object has one entry for each reviewed ID. Each result has `status` and `evidence_sha256`, which references supporting evidence in the signed approval. `passed` is the required result for applicable guest controls. Use `not_applicable` with a rationale and supporting evidence where a control does not apply. For LXC, `host_inherited` requires a rationale and evidence from the Proxmox host configuration tested with the image. An LXC assessment applies to that host configuration. The archive alone cannot establish host security on another cluster.
 
+Public release notes may say that an image was assessed against a named CIS benchmark. They must not say that the image is CIS certified, CIS compliant, or free of vulnerabilities. The Center for Internet Security licenses the benchmark text. This repository does not redistribute that text.
+
+## Vulnerability evidence
+
+CIS Level 1 does not require a vulnerability-free image. The vulnerability gate is separate.
+
+1. Build from a current pinned snapshot so the image contains the security updates available at that snapshot.
+2. Scan the exact artifact with a database no older than seven days. Keep the complete report and generate an SBOM. Both hashes are bound to `vulnerability_scan`.
+3. Patch every critical or high finding that has a fixed package version, then scan the new artifact again.
+4. For each remaining critical or high finding, compare the installed version with the [Debian Security Tracker](https://security-tracker.debian.org/tracker/) or the [Ubuntu CVE database](https://ubuntu.com/security/cves). Record vendor status, vendor severity, whether a backport already covers the installed version, and whether the vulnerability is being exploited.
+5. Remove a vulnerable package when the image does not need it.
+6. Put every remaining finding in `residual_findings`. The register entry has `cve`, `package`, `severity`, `vendor_status`, `vendor_severity`, `fix_available: false`, `actively_exploited`, `justification`, `mitigation`, `review_date`, and `expires`.
+7. A finding the vendor rates critical or high and still calls vulnerable, and any actively exploited finding, needs `accepted: true` before publication. A scanner critical that the vendor rates minor, such as a no-DSA note, stays in the register and does not use that flag.
+
+Refresh the snapshot and rebuild during the first week of each month. Rebuild sooner when a fix for a registered critical finding, or a fix for an exploited vulnerability, is published. An image that passes its own gate can be published before the other five.
+
 ## Assessed exceptions
 
 These outcomes are recorded in the coverage report. They are not scanner passes.

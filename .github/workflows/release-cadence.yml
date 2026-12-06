@@ -1,0 +1,36 @@
+name: Check the monthly image cadence
+
+on:
+  schedule:
+    - cron: '0 15 1 * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cadence:
+    name: Newest public release is within 40 days
+    if: github.repository == 'zsoftly/zs-golden-images'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare the newest release date with the monthly rebuild window
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          published=$(gh release list --repo zsoftly/zs-golden-images --limit 1 --json publishedAt --jq '.[0].publishedAt // empty')
+          if [[ -z "$published" ]]; then
+            echo 'No public release exists yet. The monthly rebuild starts after the first qualifying image is published.'
+            exit 0
+          fi
+          published_epoch=$(date -u -d "$published" +%s)
+          now=$(date -u +%s)
+          age_days=$(( (now - published_epoch) / 86400 ))
+          echo "Newest release age: ${age_days} days (${published})"
+          if (( age_days > 40 )); then
+            echo 'The newest public image is older than 40 days. Refresh the snapshot, rebuild, rescan, and publish qualifying images.'
+            exit 1
+          fi
