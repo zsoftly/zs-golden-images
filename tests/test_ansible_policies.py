@@ -141,6 +141,8 @@ class ImagePolicyTests(unittest.TestCase):
     def test_runtime_ssh_requires_root_login_disabled_after_lxc_cutover(self):
         asserts = task('runtime_checks', 'Require effective key-only administrative access')['ansible.builtin.assert']['that']
         self.assertIn("'permitrootlogin no' in golden_sshd.stdout_lines", asserts)
+        self.assertIn("'maxsessions 4' in golden_sshd.stdout_lines", asserts)
+        self.assertIn("'disableforwarding yes' in golden_sshd.stdout_lines", asserts)
         self.assertNotIn('prohibit-password', '\n'.join(asserts))
 
     def test_ssh_root_policy_is_target_specific(self):
@@ -153,6 +155,40 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertIn(f'PermitRootLogin {policy}\n', rendered)
             self.assertIn('PasswordAuthentication no\n', rendered)
             self.assertIn('PermitEmptyPasswords no\n', rendered)
+            self.assertIn('DisableForwarding yes\n', rendered)
+            self.assertIn('MaxSessions 4\n', rendered)
+            self.assertNotIn('MaxSessions 10', rendered)
+
+    def test_sshd_config_matches_the_drop_in_limits(self):
+        loop = task('image_harden', 'Write the SSH settings the benchmark reads from sshd_config')['loop']
+        values = {item['key']: item['value'] for item in loop}
+        self.assertEqual(values['DisableForwarding'], 'yes')
+        self.assertEqual(values['MaxSessions'], '4')
+        self.assertNotIn('10', values['MaxSessions'])
+
+    def test_vm_kernel_settings_are_reapplied_after_the_network(self):
+        block = task('image_harden', 'Reapply VM kernel settings after interfaces exist')
+        content = next(item for item in block['block']
+                       if item['name'] == 'Install the late kernel-settings unit')['ansible.builtin.copy']['content']
+        self.assertIn('After=network-online.target', content)
+        self.assertIn('Before=ssh.service', content)
+        self.assertNotIn('network-pre.target', content)
+        self.assertNotIn('cloud-init.service', content)
+        self.assertIn('/etc/sysctl.d/60-zs-golden-images.conf', content)
+        self.assertEqual(block['when'], "golden_target != 'proxmox-lxc'")
+
+    def test_shared_memory_is_remounted_without_an_api_mount_unit(self):
+        block = task('image_harden', 'Mount temporary filesystems without execution on VMs')
+        names = [item['name'] for item in block['block']]
+        self.assertIn('Do not replace the shared-memory API mount', names)
+        content = next(item for item in block['block']
+                       if item['name'] == 'Install the shared-memory remount')['ansible.builtin.copy']['content']
+        self.assertIn('DefaultDependencies=no', content)
+        self.assertIn('remount,nosuid,nodev,noexec,mode=1777 /dev/shm', content)
+        self.assertNotIn('dev-shm.mount', content)
+        hook = (ROOT / 'builders/diskimage-builder/elements/zs-configure/finalise.d/99-zs-fstab').read_text()
+        self.assertIn('tmpfs %s tmpfs nosuid,nodev,noexec 0 0', hook)
+        self.assertIn('/dev/shm', hook)
 
     def test_provenance_never_embeds_private_mirror(self):
         data = task('image_configure', 'Record source manifest provenance')['ansible.builtin.copy']
