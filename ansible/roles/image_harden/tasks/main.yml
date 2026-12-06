@@ -307,28 +307,6 @@
     mode: '0644'
     content: |
       enabled=0
-- name: Enable AppArmor on the VM kernel command line
-  ansible.builtin.shell: |
-    set -eu
-    file=/etc/default/grub
-    test -f "$file"
-    test ! -L "$file"
-    changed=0
-    for token in apparmor=1 security=apparmor; do
-      if grep -Eq "^GRUB_CMDLINE_LINUX_DEFAULT=.*${token}" "$file"; then
-        continue
-      fi
-      if grep -Eq '^GRUB_CMDLINE_LINUX_DEFAULT="' "$file"; then
-        sed -i -E "s/^(GRUB_CMDLINE_LINUX_DEFAULT=\"[^\"]*)\"/\\1 ${token}\"/" "$file"
-      else
-        printf 'GRUB_CMDLINE_LINUX_DEFAULT="%s"\n' "$token" >> "$file"
-      fi
-      changed=1
-    done
-    test "$changed" = 0 || printf 'changed\n'
-  register: golden_grub_apparmor
-  changed_when: "'changed' in golden_grub_apparmor.stdout_lines"
-  when: golden_target != 'proxmox-lxc'
 - name: Write the SSH settings the benchmark reads from sshd_config
   ansible.builtin.lineinfile:
     path: /etc/ssh/sshd_config

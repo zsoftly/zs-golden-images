@@ -1,12 +1,35 @@
 #!/usr/bin/env bash
-# The bootloader element writes grub.cfg from /etc/default/grub before this
-# hook. Regenerate that file so the AppArmor command line is what the guest boots.
+# Grub is installed by the bootloader element, which runs before this hook.
+# /etc/default/grub does not exist during the earlier rootfs tasks.
 set -euo pipefail
-grub=/etc/default/grub
+grub=${1:-/etc/default/grub}
+cfg=${2:-/boot/grub/grub.cfg}
 [[ -f "$grub" && ! -L "$grub" ]]
+python3 - "$grub" <<'PY'
+import pathlib
+import re
+import sys
+path = pathlib.Path(sys.argv[1])
+text = path.read_text()
+for token in ("apparmor=1", "security=apparmor"):
+    if re.search(r'(?m)^GRUB_CMDLINE_LINUX_DEFAULT=.*(?:\s|["\'])' + re.escape(token) + r'(?:\s|["\']|$)', text):
+        continue
+    double = re.compile(r'(?m)^(GRUB_CMDLINE_LINUX_DEFAULT=")([^"]*)(")')
+    single = re.compile(r"(?m)^(GRUB_CMDLINE_LINUX_DEFAULT=')([^']*)(')")
+    if double.search(text):
+        text = double.sub(lambda match, token=token: match.group(1) + (match.group(2) + " " + token).strip() + match.group(3), text, count=1)
+    elif single.search(text):
+        text = single.sub(lambda match, token=token: match.group(1) + (match.group(2) + " " + token).strip() + match.group(3), text, count=1)
+    else:
+        text += 'GRUB_CMDLINE_LINUX_DEFAULT="%s"\n' % token
+path.write_text(text)
+PY
 grep -q 'apparmor=1' "$grub"
 grep -q 'security=apparmor' "$grub"
+if [[ "${ZS_GRUB_SKIP_MKCONFIG:-}" == 1 ]]; then
+  exit 0
+fi
 [[ -x /usr/sbin/grub-mkconfig ]]
-/usr/sbin/grub-mkconfig -o /boot/grub/grub.cfg
-grep -q 'apparmor=1' /boot/grub/grub.cfg
-grep -q 'security=apparmor' /boot/grub/grub.cfg
+/usr/sbin/grub-mkconfig -o "$cfg"
+grep -q 'apparmor=1' "$cfg"
+grep -q 'security=apparmor' "$cfg"
