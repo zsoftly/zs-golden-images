@@ -51,6 +51,12 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertIn(setting, quality)
         mode = task('image_configure', 'Ensure SSH configuration directory exists')['ansible.builtin.file']['mode']
         self.assertEqual(mode, '0700')
+        sudoers = task('image_harden', 'Configure audited sudo sessions while preserving provisioning access')
+        self.assertNotIn('golden_profile', sudoers['ansible.builtin.copy']['content'])
+        self.assertIn('Defaults logfile="/var/log/sudo.log"', sudoers['ansible.builtin.copy']['content'])
+        sudo_log = task('image_harden', 'Create the sudo audit log before the first privileged command')['ansible.builtin.copy']
+        self.assertEqual(sudo_log['dest'], '/var/log/sudo.log')
+        self.assertEqual(sudo_log['mode'], '0600')
         for profile in ('debian-13', 'ubuntu-26.04'):
             for target in ('cloudstack-kvm', 'proxmox-kvm', 'proxmox-lxc'):
                 rendered = template.render(golden_profile=profile, golden_target=target)
