@@ -6,7 +6,7 @@
 - name: Require effective key-only administrative access
   ansible.builtin.assert:
     that:
-      - "(golden_target == 'proxmox-lxc' and ('permitrootlogin prohibit-password' in golden_sshd.stdout_lines or 'permitrootlogin without-password' in golden_sshd.stdout_lines)) or (golden_target != 'proxmox-lxc' and 'permitrootlogin no' in golden_sshd.stdout_lines)"
+      - "'permitrootlogin no' in golden_sshd.stdout_lines"
       - "'passwordauthentication no' in golden_sshd.stdout_lines"
       - "'kbdinteractiveauthentication no' in golden_sshd.stdout_lines"
       - "'maxauthtries 4' in golden_sshd.stdout_lines"
