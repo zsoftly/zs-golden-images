@@ -138,6 +138,11 @@ class ImagePolicyTests(unittest.TestCase):
         self.assertIn('ufw status | grep -q "22/tcp" || ufw allow 22/tcp', content)
         self.assertEqual(block['when'], "golden_target != 'proxmox-lxc'")
 
+    def test_runtime_ssh_requires_root_login_disabled_after_lxc_cutover(self):
+        asserts = task('runtime_checks', 'Require effective key-only administrative access')['ansible.builtin.assert']['that']
+        self.assertIn("'permitrootlogin no' in golden_sshd.stdout_lines", asserts)
+        self.assertNotIn('prohibit-password', '\n'.join(asserts))
+
     def test_ssh_root_policy_is_target_specific(self):
         data = task('image_harden', 'Install the key-only SSH baseline')['ansible.builtin.copy']
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)
