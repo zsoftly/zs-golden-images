@@ -222,6 +222,9 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             text = defaults.read_text()
             self.assertIn('GRUB_CMDLINE_LINUX_DEFAULT="quiet apparmor=1 security=apparmor"', text)
+            dropin = Path(directory) / 'grub.d' / 'zz-zs-apparmor.cfg'
+            self.assertEqual(dropin.read_text(),
+                             'GRUB_CMDLINE_LINUX_DEFAULT="${GRUB_CMDLINE_LINUX_DEFAULT} apparmor=1 security=apparmor"\n')
             again = subprocess.run(['bash', str(hook), str(defaults), str(Path(directory) / 'grub.cfg')],
                                    env=env, capture_output=True, text=True)
             self.assertEqual(again.returncode, 0, again.stderr)

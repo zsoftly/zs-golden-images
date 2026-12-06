@@ -26,6 +26,11 @@ path.write_text(text)
 PY
 grep -q 'apparmor=1' "$grub"
 grep -q 'security=apparmor' "$grub"
+# Files in grub.d are sourced after /etc/default/grub and can replace the
+# command line. This file is sourced last and appends the required tokens.
+dropin="$(dirname "$grub")/grub.d/zz-zs-apparmor.cfg"
+mkdir -p -- "$(dirname "$dropin")"
+printf '%s\n' "GRUB_CMDLINE_LINUX_DEFAULT=\"\${GRUB_CMDLINE_LINUX_DEFAULT} apparmor=1 security=apparmor\"" > "$dropin"
 if [[ "${ZS_GRUB_SKIP_MKCONFIG:-}" == 1 ]]; then
   exit 0
 fi
