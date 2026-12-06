@@ -324,7 +324,7 @@ class DibHookDiscovery(unittest.TestCase):
         env = dict(os.environ)
         env.pop("RUN_PARTS_REGEX", None)
         element = REPO / "builders/diskimage-builder/elements/zs-configure"
-        for stage in ("root.d", "post-root.d", "cleanup.d"):
+        for stage in ("root.d", "post-root.d", "cleanup.d", "finalise.d"):
             hooks = sorted((element / stage).iterdir())
             result = subprocess.run(["bash", str(runner), "--list", str(element / stage)],
                                     env=env, capture_output=True, text=True, check=True)

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# diskimage-builder's block device step replaces /etc/fstab after the rootfs
+# hooks, so the records have to be added here, once that file is final.
+set -euo pipefail
+fstab=/etc/fstab
+[[ -f "$fstab" && ! -L "$fstab" ]]
+for mount in /tmp /dev/shm; do
+  if grep -Eq "^tmpfs[[:space:]]+${mount}[[:space:]]+" "$fstab"; then
+    continue
+  fi
+  printf 'tmpfs %s tmpfs nosuid,nodev,noexec 0 0\n' "$mount" >> "$fstab"
+done

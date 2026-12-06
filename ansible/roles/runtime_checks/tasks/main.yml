@@ -10,6 +10,8 @@
       - "'passwordauthentication no' in golden_sshd.stdout_lines"
       - "'kbdinteractiveauthentication no' in golden_sshd.stdout_lines"
       - "'maxauthtries 4' in golden_sshd.stdout_lines"
+      - "'maxsessions 4' in golden_sshd.stdout_lines"
+      - "'disableforwarding yes' in golden_sshd.stdout_lines"
 - name: Read runtime service states
   ansible.builtin.service_facts:
 - name: Verify essential services are running
@@ -40,6 +42,8 @@
     - {key: net.ipv4.conf.all.accept_redirects, value: '0'}
     - {key: net.ipv4.conf.all.rp_filter, value: '1'}
     - {key: net.ipv4.conf.default.rp_filter, value: '1'}
+    - {key: net.ipv4.conf.all.log_martians, value: '1'}
+    - {key: net.ipv4.conf.default.log_martians, value: '1'}
     - {key: net.ipv6.conf.all.accept_ra, value: '0'}
     - {key: net.ipv6.conf.default.accept_ra, value: '0'}
     - {key: net.ipv6.conf.all.accept_redirects, value: '0'}
@@ -50,6 +54,27 @@
   register: golden_sysctl
   changed_when: false
   failed_when: golden_sysctl.stdout != item.value
+  when: golden_target != 'proxmox-lxc'
+- name: Require noexec temporary filesystems on VMs
+  ansible.builtin.command:
+    argv: [findmnt, -n, -o, OPTIONS, "{{ item }}"]
+  loop:
+    - /tmp
+    - /dev/shm
+  changed_when: false
+  failed_when: "'noexec' not in stdout or 'nosuid' not in stdout or 'nodev' not in stdout"
+  when: golden_target != 'proxmox-lxc'
+- name: Require temporary filesystem records in fstab
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -Eq
+      - '^tmpfs\s+{{ item }}\s+tmpfs\s+nosuid,nodev,noexec\s+0\s+0$'
+      - /etc/fstab
+  loop:
+    - /tmp
+    - /dev/shm
+  changed_when: false
   when: golden_target != 'proxmox-lxc'
 - name: Check public image has no Wazuh identity
   ansible.builtin.command: /bin/sh -ec 'test ! -s /var/ossec/etc/client.keys'

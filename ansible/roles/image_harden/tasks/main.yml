@@ -78,6 +78,35 @@
     group: root
     mode: '0644'
   when: golden_target != 'proxmox-lxc'
+- name: Reapply VM kernel settings after interfaces exist
+  when: golden_target != 'proxmox-lxc'
+  block:
+    - name: Install the late kernel-settings unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/zs-sysctl-baseline.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Reapply golden image kernel settings after network setup
+          DefaultDependencies=no
+          After=network-online.target
+          Before=ssh.service
+          ConditionPathExists=/etc/sysctl.d/60-zs-golden-images.conf
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/lib/systemd/systemd-sysctl /etc/sysctl.d/60-zs-golden-images.conf
+          RemainAfterExit=yes
+
+          [Install]
+          WantedBy=multi-user.target
+    - name: Enable the late kernel-settings unit
+      ansible.builtin.command:
+        argv: [systemctl, enable, --no-reload, zs-sysctl-baseline.service]
+      register: golden_sysctl_enable
+      changed_when: "'Created symlink' in golden_sysctl_enable.stderr"
 - name: Remove VM kernel settings from container images
   ansible.builtin.file:
     path: /etc/sysctl.d/60-zs-golden-images.conf
@@ -233,10 +262,11 @@
     - {key: IgnoreRhosts, value: 'yes'}
     - {key: X11Forwarding, value: 'no'}
     - {key: AllowTcpForwarding, value: 'no'}
+    - {key: DisableForwarding, value: 'yes'}
     - {key: GSSAPIAuthentication, value: 'no'}
     - {key: PermitUserEnvironment, value: 'no'}
     - {key: MaxAuthTries, value: '4'}
-    - {key: MaxSessions, value: '10'}
+    - {key: MaxSessions, value: '4'}
     - {key: MaxStartups, value: '10:30:60'}
     - {key: LoginGraceTime, value: '60'}
     - {key: ClientAliveInterval, value: '15'}
@@ -456,43 +486,56 @@
 - name: Mount temporary filesystems without execution on VMs
   when: golden_target != 'proxmox-lxc'
   block:
-    - name: Record noexec temporary filesystems in fstab
-      ansible.builtin.lineinfile:
-        path: /etc/fstab
-        regexp: '^tmpfs\s+{{ item }}\s+'
-        line: "tmpfs {{ item }} tmpfs nosuid,nodev,noexec 0 0"
-      loop:
-        - /tmp
-        - /dev/shm
-    - name: Install noexec mount units
+    - name: Install the temporary directory mount
       ansible.builtin.copy:
-        dest: "/etc/systemd/system/{{ item.name }}"
+        dest: /etc/systemd/system/tmp.mount
         owner: root
         group: root
         mode: '0644'
         content: |
           [Unit]
-          Description={{ item.description }}
+          Description=Temporary directory
           DefaultDependencies=no
           Before=local-fs.target
 
           [Mount]
           What=tmpfs
-          Where={{ item.where }}
+          Where=/tmp
           Type=tmpfs
           Options=mode=1777,nosuid,nodev,noexec
 
           [Install]
           WantedBy=local-fs.target
-      loop:
-        - {name: tmp.mount, where: /tmp, description: Temporary directory}
-        - {name: dev-shm.mount, where: /dev/shm, description: Shared memory}
-    - name: Enable noexec mount units
+    - name: Do not replace the shared-memory API mount
+      ansible.builtin.file:
+        path: /etc/systemd/system/dev-shm.mount
+        state: absent
+    - name: Install the shared-memory remount
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/zs-dev-shm-noexec.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=Remount shared memory without execution
+          DefaultDependencies=no
+          After=systemd-remount-fs.service
+          Before=local-fs.target
+
+          [Service]
+          Type=oneshot
+          ExecStart=/bin/mount -o remount,nosuid,nodev,noexec,mode=1777 /dev/shm
+          RemainAfterExit=yes
+
+          [Install]
+          WantedBy=local-fs.target
+    - name: Enable temporary filesystem protections
       ansible.builtin.command:
         argv: [systemctl, enable, --no-reload, "{{ item }}"]
       loop:
         - tmp.mount
-        - dev-shm.mount
+        - zs-dev-shm-noexec.service
       register: golden_tmp_mounts
       changed_when: "'Created symlink' in golden_tmp_mounts.stderr"
 - name: Configure chrony sources on VMs
