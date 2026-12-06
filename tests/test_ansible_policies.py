@@ -210,12 +210,22 @@ class ImagePolicyTests(unittest.TestCase):
         modules = task('image_harden', 'Disable unused filesystem modules in the file the Ubuntu benchmark reads')
         self.assertEqual(modules['when'], "golden_target != 'proxmox-lxc'")
         self.assertIn('install cramfs /bin/true', modules['ansible.builtin.copy']['content'])
-        self.assertEqual(task('image_harden', 'Enable AppArmor on the VM kernel command line')['when'],
-                         "golden_target != 'proxmox-lxc'")
-        grub = (ROOT / 'builders/diskimage-builder/elements/zs-configure/finalise.d/99-zs-grub').read_text()
-        self.assertIn('apparmor=1', grub)
-        self.assertIn('security=apparmor', grub)
-        self.assertIn('grub-mkconfig', grub)
+        names = [item['name'] for item in tasks('image_harden')]
+        self.assertNotIn('Enable AppArmor on the VM kernel command line', names)
+        hook = ROOT / 'builders/diskimage-builder/elements/zs-configure/finalise.d/99-zs-grub'
+        with tempfile.TemporaryDirectory() as directory:
+            defaults = Path(directory) / 'default'
+            defaults.write_text('GRUB_CMDLINE_LINUX_DEFAULT="quiet"\nGRUB_CMDLINE_LINUX=""\n')
+            env = {**os.environ, 'ZS_GRUB_SKIP_MKCONFIG': '1'}
+            result = subprocess.run(['bash', str(hook), str(defaults), str(Path(directory) / 'grub.cfg')],
+                                    env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = defaults.read_text()
+            self.assertIn('GRUB_CMDLINE_LINUX_DEFAULT="quiet apparmor=1 security=apparmor"', text)
+            again = subprocess.run(['bash', str(hook), str(defaults), str(Path(directory) / 'grub.cfg')],
+                                   env=env, capture_output=True, text=True)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(defaults.read_text(), text)
 
     def test_dynamic_motd_lines_are_commented(self):
         self.assertEqual(task('image_harden', 'Comment dynamic MOTD lines that identify the guest OS')['ansible.builtin.script'],
