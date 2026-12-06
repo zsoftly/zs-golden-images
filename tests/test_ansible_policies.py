@@ -171,9 +171,11 @@ class ImagePolicyTests(unittest.TestCase):
         content = next(item for item in block['block']
                        if item['name'] == 'Install the late kernel-settings unit')['ansible.builtin.copy']['content']
         self.assertIn('After=network-online.target', content)
-        self.assertIn('Before=ssh.service', content)
+        self.assertNotIn('Before=ssh.service', content)
         self.assertNotIn('network-pre.target', content)
         self.assertNotIn('cloud-init.service', content)
+        self.assertEqual(task('runtime_checks', 'Apply the late VM kernel settings before reading them')['when'],
+                         "golden_target != 'proxmox-lxc'")
         self.assertIn('/etc/sysctl.d/60-zs-golden-images.conf', content)
         self.assertEqual(block['when'], "golden_target != 'proxmox-lxc'")
 

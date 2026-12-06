@@ -92,7 +92,6 @@
           Description=Reapply golden image kernel settings after network setup
           DefaultDependencies=no
           After=network-online.target
-          Before=ssh.service
           ConditionPathExists=/etc/sysctl.d/60-zs-golden-images.conf
 
           [Service]
