@@ -9,11 +9,9 @@
   ansible.builtin.apt:
     name: >-
       {{ ['ca-certificates', 'openssh-server', 'python3', 'sudo', 'libsss-sudo', 'iproute2', 'iputils-ping',
-          'rsyslog', 'libpam-pwquality', 'cron', 'aide', 'aide-common']
+          'rsyslog', 'libpam-pwquality', 'cracklib-runtime', 'wamerican', 'cron', 'aide', 'aide-common']
          + (['cloud-init', 'cloud-guest-utils', 'e2fsprogs', 'qemu-guest-agent', 'chrony',
-             'netplan.io', 'systemd-resolved', 'ufw', 'apparmor', 'apparmor-utils'] if golden_target != 'proxmox-lxc' else [])
-         + (['cracklib-runtime', 'wamerican']
-            if golden_profile == 'debian-13' and golden_target == 'cloudstack-kvm' else []) }}
+             'netplan.io', 'systemd-resolved', 'ufw', 'apparmor', 'apparmor-utils'] if golden_target != 'proxmox-lxc' else []) }}
     state: present
     update_cache: true
     install_recommends: false
@@ -45,7 +43,7 @@
     state: directory
     owner: root
     group: root
-    mode: "{{ '0700' if golden_profile == 'debian-13' and golden_target == 'cloudstack-kvm' else '0755' }}"
+    mode: '0700'
 - name: Configure the platform cloud-init datasource
   ansible.builtin.copy:
     dest: "/etc/cloud/cloud.cfg.d/90-zs-{{ 'cloudstack' if golden_target == 'cloudstack-kvm' else 'proxmox' }}.cfg"

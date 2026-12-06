@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -35,19 +36,23 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertIn(package, vm)
             self.assertNotIn(package, lxc)
 
-    def test_debian_cloudstack_password_policy_installs_its_dictionary(self):
+    def test_password_dictionary_is_installed_for_every_image(self):
         data = task('image_configure', 'Install shared image packages without starting services')['ansible.builtin.apt']
         env = jinja2.nativetypes.NativeEnvironment(undefined=jinja2.StrictUndefined)
         template = env.from_string(data['name'])
-        policy = task('image_harden', 'Set Debian 13 CloudStack password dictionary and sequence policy')
-        gate = env.from_string('{{ ' + policy['when'] + ' }}')
+        policy = task('image_harden', 'Set the password dictionary and sequence policy')
+        self.assertNotIn('when', policy)
+        content = next(item for item in policy['block']
+                       if item['name'] == 'Enable password dictionary and sequence checks')['ansible.builtin.copy']['content']
+        self.assertIn('maxsequence = 3', content)
+        self.assertIn('dictcheck = 1', content)
+        mode = task('image_configure', 'Ensure SSH configuration directory exists')['ansible.builtin.file']['mode']
+        self.assertEqual(mode, '0700')
         for profile in ('debian-13', 'ubuntu-26.04'):
             for target in ('cloudstack-kvm', 'proxmox-kvm', 'proxmox-lxc'):
-                values = {'golden_profile': profile, 'golden_target': target}
-                enabled = profile == 'debian-13' and target == 'cloudstack-kvm'
-                self.assertEqual(gate.render(**values), enabled)
+                rendered = template.render(golden_profile=profile, golden_target=target)
                 for package in ('cracklib-runtime', 'wamerican'):
-                    self.assertEqual(package in template.render(**values), enabled)
+                    self.assertIn(package, rendered)
 
     def test_runtime_vm_sysctl_checks_match_built_settings(self):
         settings = ROOT / 'ansible/roles/image_harden/files/sysctl-vm.conf'
@@ -191,6 +196,46 @@ class ImagePolicyTests(unittest.TestCase):
         hook = (ROOT / 'builders/diskimage-builder/elements/zs-configure/finalise.d/99-zs-fstab').read_text()
         self.assertIn('tmpfs %s tmpfs nosuid,nodev,noexec 0 0', hook)
         self.assertIn('/dev/shm', hook)
+
+    def test_shared_guest_controls_match_both_benchmarks(self):
+        self.assertIn('fs.suid_dumpable=0\n', (ROOT / 'ansible/roles/image_harden/files/sysctl-vm.conf').read_text())
+        coredump = task('image_harden', 'Set the core dump process size')['ansible.builtin.copy']['content']
+        self.assertIn('Storage=none', coredump)
+        self.assertIn('ProcessSizeMax=0', coredump)
+        apt = task('image_harden', 'Refuse insecure apt repositories')['ansible.builtin.copy']['content']
+        self.assertIn('Acquire::AllowInsecureRepositories "0";', apt)
+        self.assertIn('Acquire::AllowWeakRepositories "0";', apt)
+        self.assertIn('Acquire::AllowDowngradeToInsecureRepositories "0";', apt)
+        self.assertIn('Acquire::Check-Date "true";', apt)
+        modules = task('image_harden', 'Disable unused filesystem modules in the file the Ubuntu benchmark reads')
+        self.assertEqual(modules['when'], "golden_target != 'proxmox-lxc'")
+        self.assertIn('install cramfs /bin/true', modules['ansible.builtin.copy']['content'])
+        self.assertEqual(task('image_harden', 'Enable AppArmor on the VM kernel command line')['when'],
+                         "golden_target != 'proxmox-lxc'")
+        grub = (ROOT / 'builders/diskimage-builder/elements/zs-configure/finalise.d/99-zs-grub').read_text()
+        self.assertIn('apparmor=1', grub)
+        self.assertIn('security=apparmor', grub)
+        self.assertIn('grub-mkconfig', grub)
+
+    def test_dynamic_motd_lines_are_commented(self):
+        self.assertEqual(task('image_harden', 'Comment dynamic MOTD lines that identify the guest OS')['ansible.builtin.script'],
+                         'comment_motd.py')
+        with tempfile.TemporaryDirectory() as directory:
+            sshd = Path(directory) / 'sshd'
+            sshd.write_text('session    optional     pam_motd.so motd=/run/motd.dynamic\n'
+                            'session    optional     pam_motd.so noupdate\n')
+            env = {**os.environ, 'GOLDEN_PAM_DIR': directory}
+            script = ROOT / 'ansible/roles/image_harden/files/comment_motd.py'
+            first = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(first.stdout.strip(), 'changed')
+            text = sshd.read_text()
+            self.assertIn('# session    optional     pam_motd.so motd=/run/motd.dynamic', text)
+            self.assertIn('# session    optional     pam_motd.so noupdate', text)
+            self.assertNotRegex(text, r'(?m)^session\s+optional\s+pam_motd\.so')
+            second = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True)
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(second.stdout, '')
 
     def test_provenance_never_embeds_private_mirror(self):
         data = task('image_configure', 'Record source manifest provenance')['ansible.builtin.copy']

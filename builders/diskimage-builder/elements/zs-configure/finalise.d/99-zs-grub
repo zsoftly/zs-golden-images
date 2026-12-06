@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# The bootloader element writes grub.cfg from /etc/default/grub before this
+# hook. Regenerate that file so the AppArmor command line is what the guest boots.
+set -euo pipefail
+grub=/etc/default/grub
+[[ -f "$grub" && ! -L "$grub" ]]
+grep -q 'apparmor=1' "$grub"
+grep -q 'security=apparmor' "$grub"
+[[ -x /usr/sbin/grub-mkconfig ]]
+/usr/sbin/grub-mkconfig -o /boot/grub/grub.cfg
+grep -q 'apparmor=1' /boot/grub/grub.cfg
+grep -q 'security=apparmor' /boot/grub/grub.cfg

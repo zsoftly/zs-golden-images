@@ -30,8 +30,7 @@
       maxrepeat = 3
       enforcing = 1
       enforce_for_root
-- name: Set Debian 13 CloudStack password dictionary and sequence policy
-  when: golden_profile == 'debian-13' and golden_target == 'cloudstack-kvm'
+- name: Set the password dictionary and sequence policy
   block:
     - name: Ensure the password quality drop-in directory exists
       ansible.builtin.file:
@@ -241,9 +240,95 @@
   when: golden_target != 'proxmox-lxc'
 - name: Keep container images from carrying VM module policy
   ansible.builtin.file:
-    path: /etc/modprobe.d/60-zs-golden-images.conf
+    path: "{{ item }}"
     state: absent
+  loop:
+    - /etc/modprobe.d/60-zs-golden-images.conf
+    - /etc/modprobe.d/CIS.conf
   when: golden_target == 'proxmox-lxc'
+- name: Disable unused filesystem modules in the file the Ubuntu benchmark reads
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/CIS.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      install cramfs /bin/true
+      install freevxfs /bin/true
+      install hfs /bin/true
+      install hfsplus /bin/true
+      install jffs2 /bin/true
+  when: golden_target != 'proxmox-lxc'
+- name: Blacklist unused filesystem modules without replacing the distribution list
+  ansible.builtin.lineinfile:
+    path: /etc/modprobe.d/blacklist.conf
+    create: true
+    owner: root
+    group: root
+    mode: '0644'
+    regexp: '^blacklist {{ item }}$'
+    line: blacklist {{ item }}
+  loop:
+    - cramfs
+    - freevxfs
+    - hfs
+    - hfsplus
+    - jffs2
+  when: golden_target != 'proxmox-lxc'
+- name: Refuse insecure apt repositories
+  ansible.builtin.copy:
+    dest: /etc/apt/apt.conf.d/99-no-insecure-repositories
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      Acquire::AllowInsecureRepositories "0";
+      Acquire::AllowWeakRepositories "0";
+      Acquire::AllowDowngradeToInsecureRepositories "0";
+      Acquire::Check-Date "true";
+- name: Use HTTPS for packaged apt repositories
+  ansible.builtin.shell: |
+    set -eu
+    changed=0
+    for path in /etc/apt/sources.list /etc/apt/sources.list.d/*; do
+      if [ -f "$path" ] && [ ! -L "$path" ] && grep -Eq 'http://' "$path"; then
+        sed -i -E 's#http://#https://#g' "$path"
+        changed=1
+      fi
+    done
+    test "$changed" = 0 || printf 'changed\n'
+  register: golden_apt_https
+  changed_when: "'changed' in golden_apt_https.stdout_lines"
+- name: Keep error reports disabled when the apport configuration exists
+  ansible.builtin.copy:
+    dest: /etc/default/apport
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      enabled=0
+- name: Enable AppArmor on the VM kernel command line
+  ansible.builtin.shell: |
+    set -eu
+    file=/etc/default/grub
+    test -f "$file"
+    test ! -L "$file"
+    changed=0
+    for token in apparmor=1 security=apparmor; do
+      if grep -Eq "^GRUB_CMDLINE_LINUX_DEFAULT=.*${token}" "$file"; then
+        continue
+      fi
+      if grep -Eq '^GRUB_CMDLINE_LINUX_DEFAULT="' "$file"; then
+        sed -i -E "s/^(GRUB_CMDLINE_LINUX_DEFAULT=\"[^\"]*)\"/\\1 ${token}\"/" "$file"
+      else
+        printf 'GRUB_CMDLINE_LINUX_DEFAULT="%s"\n' "$token" >> "$file"
+      fi
+      changed=1
+    done
+    test "$changed" = 0 || printf 'changed\n'
+  register: golden_grub_apparmor
+  changed_when: "'changed' in golden_grub_apparmor.stdout_lines"
+  when: golden_target != 'proxmox-lxc'
 - name: Write the SSH settings the benchmark reads from sshd_config
   ansible.builtin.lineinfile:
     path: /etc/ssh/sshd_config
@@ -284,19 +369,10 @@
     - /etc/issue
     - /etc/issue.net
     - /etc/motd
-- name: Remove dynamic MOTD lines that identify the guest OS
-  ansible.builtin.shell: |
-    set -eu
-    changed=0
-    for path in /etc/pam.d/sshd /etc/pam.d/login /etc/pam.d/su /etc/pam.d/gdm-password; do
-      if [ -f "$path" ] && grep -Eq 'pam_motd\.so.*motd=/run/motd\.dynamic' "$path"; then
-        sed -i -E '/pam_motd\.so.*motd=\/run\/motd\.dynamic/d' "$path"
-        changed=1
-      fi
-    done
-    test "$changed" = 0 || printf 'changed\n'
+- name: Comment dynamic MOTD lines that identify the guest OS
+  ansible.builtin.script: comment_motd.py
   register: golden_motd
-  changed_when: "'changed' in golden_motd.stdout_lines"
+  changed_when: "'changed' in golden_motd.stdout"
 - name: Create the empty su restriction group
   ansible.builtin.group:
     name: nosugroup
@@ -436,6 +512,7 @@
     mode: '0644'
     content: |
       [Coredump]
+      Storage=none
       ProcessSizeMax=0
 - name: Mask journal remote upload units
   ansible.builtin.command:
