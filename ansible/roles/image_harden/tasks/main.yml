@@ -180,11 +180,16 @@
     mode: '0440'
     content: |
       Defaults use_pty
-      {% if golden_profile == 'debian-13' %}
       Defaults logfile="/var/log/sudo.log"
-      {% endif %}
       Defaults timestamp_timeout=5
     validate: /usr/sbin/visudo -cf %s
+- name: Create the sudo audit log before the first privileged command
+  ansible.builtin.copy:
+    dest: /var/log/sudo.log
+    content: ""
+    owner: root
+    group: root
+    mode: '0600'
 - name: Create persistent journal policy directory
   ansible.builtin.file:
     path: /etc/systemd/journald.conf.d

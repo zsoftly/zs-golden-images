@@ -1,0 +1,40 @@
+name: Watch for the Ubuntu kernel fix
+
+on:
+  schedule:
+    - cron: '30 15 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kernel:
+    name: Ubuntu 7.0.0-45 is not published yet
+    if: github.repository == 'zsoftly/zs-golden-images'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Look for linux-modules 7.0.0-45 in the Ubuntu snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          found=0
+          for day in 0 1; do
+            stamp=$(date -u -d "${day} days ago" +%Y%m%dT000000Z)
+            url="https://snapshot.ubuntu.com/ubuntu/${stamp}/dists/resolute-security/main/binary-amd64/Packages.gz"
+            code=$(curl --silent --output /tmp/Packages.gz --write-out '%{http_code}' --proto '=https' --proto-redir '=https' --location --max-time 60 "$url" || true)
+            if [[ "$code" != 200 ]]; then
+              echo "No snapshot ${stamp} (${code})"
+              continue
+            fi
+            if gzip -dc /tmp/Packages.gz | awk '$1=="Package:" && $2=="linux-modules-7.0.0-45-generic" {found=1} END {exit !found}'; then
+              echo "linux-modules-7.0.0-45-generic is in ${stamp}. Rebuild both Ubuntu 26.04 VMs and reassess CVE-2026-100026. Do not treat the current 7.0.0-44 images as accepted."
+              found=1
+            else
+              echo "7.0.0-45 is absent from ${stamp}"
+            fi
+          done
+          if [[ "$found" == 1 ]]; then
+            exit 1
+          fi
