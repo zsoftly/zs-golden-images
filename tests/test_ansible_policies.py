@@ -46,6 +46,9 @@ class ImagePolicyTests(unittest.TestCase):
                        if item['name'] == 'Enable password dictionary and sequence checks')['ansible.builtin.copy']['content']
         self.assertIn('maxsequence = 3', content)
         self.assertIn('dictcheck = 1', content)
+        quality = task('image_harden', 'Configure password quality for future local passwords')['ansible.builtin.copy']['content']
+        for setting in ('minclass = 4', 'ucredit = -1', 'lcredit = -1', 'dcredit = -1', 'ocredit = -1'):
+            self.assertIn(setting, quality)
         mode = task('image_configure', 'Ensure SSH configuration directory exists')['ansible.builtin.file']['mode']
         self.assertEqual(mode, '0700')
         for profile in ('debian-13', 'ubuntu-26.04'):
@@ -285,6 +288,7 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertEqual(result.count('Signed-By:'), 2)
             self.assertNotIn('trusted=yes', result)
             self.assertNotIn('Check-Valid-Until: no', result)
+            self.assertNotIn('http://', result)
 
     def test_vm_dns_and_metadata_have_one_runtime_owner(self):
         data = task('image_configure', 'Configure the platform cloud-init datasource')['ansible.builtin.copy']
@@ -294,6 +298,7 @@ class ImagePolicyTests(unittest.TestCase):
                 ('proxmox-kvm', 'proxmox', ['NoCloud', 'None'])):
             config = yaml.safe_load(env.from_string(data['content']).render(golden_target=target))
             self.assertEqual(config['datasource_list'], datasources)
+            self.assertEqual(config['apt'], {'preserve_sources_list': True})
             self.assertEqual(config['system_info']['network'], {'renderers': ['netplan'], 'activators': ['netplan']})
             self.assertTrue(env.from_string(data['dest']).render(golden_target=target).endswith(f'90-zs-{platform}.cfg'))
         deps = (ROOT / 'builders/diskimage-builder/elements/zs-configure/element-deps').read_text().splitlines()
