@@ -16,6 +16,8 @@ The `controls` object has one entry for each reviewed ID. Each result has `statu
 
 These outcomes are recorded in the coverage report. They are not scanner passes.
 
+Password quality requires 14 characters, four character classes, and at least one character from each class. The class minimums are `ucredit`, `lcredit`, `dcredit`, and `ocredit` set to `-1`. `minclass = 4` remains. Cloud-init's apt module writes Ubuntu's default `http://archive.ubuntu.com` and `http://security.ubuntu.com` sources on first boot unless `preserve_sources_list` is true. VM images set that flag and keep the signed HTTPS repositories in `zs-runtime.sources`.
+
 - **2.1.23 listening ports**, **6.1.1.1.4 journal permissions**, and **1.1.1.11 unused filesystems** print `Manual` from the pinned audit. **Ubuntu 1.2.1.1** prints `MANUAL` for the Signed-By review. Record `ss -lntu` showing only `sshd`, the journal directory mode, and the module denylist as manual evidence. Changing a setting cannot make those commands pass.
 - **Ubuntu 3.2.7** does not print `Manual`. Its command uses bash process substitution and exited 2 on the scanned guest, with empty output. The VM denylist still disables cramfs, freevxfs, jffs2, hfs, hfsplus, and the uncommon network protocols. A guest with a NIC cannot unload every module under `kernel/net`: the firewall and IPv6 use them, and the Ubuntu audit variable keeps IPv6 enabled. Debian's matching check is the manual command above.
 - **SSH MaxSessions** is 4. The pinned Debian check accepts 2–10 and then rejects any line whose first digit is 1, so the benchmark's own example of 10 fails the negative expression. 4 is within the control and stricter than that example. `DisableForwarding yes` is set in both the drop-in and `sshd_config`.

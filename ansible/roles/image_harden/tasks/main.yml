@@ -26,6 +26,10 @@
     content: |
       minlen = 14
       minclass = 4
+      ucredit = -1
+      lcredit = -1
+      dcredit = -1
+      ocredit = -1
       difok = 2
       maxrepeat = 3
       enforcing = 1
