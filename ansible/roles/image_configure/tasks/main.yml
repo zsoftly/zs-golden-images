@@ -37,6 +37,14 @@
     purge: true
     policy_rc_d: 101
   when: golden_target == 'proxmox-lxc'
+- name: Install the Debian container network applicator
+  ansible.builtin.apt:
+    name: ifupdown
+    state: present
+    install_recommends: false
+    policy_rc_d: 101
+    lock_timeout: 300
+  when: golden_target == 'proxmox-lxc' and golden_profile == 'debian-13'
 - name: Ensure SSH configuration directory exists
   ansible.builtin.file:
     path: /etc/ssh/sshd_config.d
@@ -72,6 +80,12 @@
   loop: "{{ ['ssh', 'rsyslog', 'cron'] + (['chrony', 'systemd-networkd', 'systemd-resolved', 'apparmor'] if golden_target != 'proxmox-lxc' else []) }}"
   register: golden_enable_service
   changed_when: "'Created symlink' in golden_enable_service.stderr"
+- name: Enable Debian container network configuration on first boot
+  ansible.builtin.command:
+    argv: [systemctl, enable, --no-reload, networking.service]
+  register: golden_networking_enable
+  changed_when: "'Created symlink' in golden_networking_enable.stderr"
+  when: golden_target == 'proxmox-lxc' and golden_profile == 'debian-13'
 - name: Record source manifest provenance
   ansible.builtin.copy:
     dest: /etc/golden-image.json
