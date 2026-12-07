@@ -324,6 +324,17 @@ class ImagePolicyTests(unittest.TestCase):
             for service in ('systemd-networkd', 'systemd-resolved', 'apparmor'):
                 self.assertEqual(service in services, target != 'proxmox-lxc')
             self.assertIn('cron', services)
+            self.assertNotIn('ifupdown', packages)
+
+    def test_debian_container_applies_proxmox_interface_configuration(self):
+        install = task('image_configure', 'Install the Debian container network applicator')
+        enable = task('image_configure', 'Enable Debian container network configuration on first boot')
+        self.assertEqual(install['ansible.builtin.apt']['name'], 'ifupdown')
+        self.assertFalse(install['ansible.builtin.apt']['install_recommends'])
+        self.assertEqual(install['when'], "golden_target == 'proxmox-lxc' and golden_profile == 'debian-13'")
+        self.assertEqual(enable['ansible.builtin.command']['argv'],
+                         ['systemctl', 'enable', '--no-reload', 'networking.service'])
+        self.assertEqual(enable['when'], install['when'])
 
     def test_build_dns_is_preserved_privately_around_package_installation(self):
         names = [item['name'] for item in tasks('image_configure')]
