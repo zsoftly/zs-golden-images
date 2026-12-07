@@ -27,6 +27,26 @@
     follow: false
   no_log: true
   when: golden_target != 'proxmox-lxc'
+- name: Stage the Debian PyJWT security backport
+  ansible.builtin.copy:
+    src: python3-jwt_2.10.1-2+deb13u1+zs1_all.deb
+    dest: /var/tmp/python3-jwt-backport.deb
+    owner: root
+    group: root
+    mode: '0644'
+  when: golden_profile == 'debian-13' and golden_target != 'proxmox-lxc'
+- name: Install the Debian PyJWT security backport
+  ansible.builtin.apt:
+    deb: /var/tmp/python3-jwt-backport.deb
+    state: present
+    policy_rc_d: 101
+    lock_timeout: 300
+  when: golden_profile == 'debian-13' and golden_target != 'proxmox-lxc'
+- name: Remove the staged Debian PyJWT package
+  ansible.builtin.file:
+    path: /var/tmp/python3-jwt-backport.deb
+    state: absent
+  when: golden_profile == 'debian-13' and golden_target != 'proxmox-lxc'
 - name: Remove VM-only services from container roots
   ansible.builtin.apt:
     name:
