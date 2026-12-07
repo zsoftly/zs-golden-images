@@ -1,4 +1,5 @@
 """Render public policies and exercise adapter rejection without running a build."""
+import hashlib
 import json
 import os
 import base64
@@ -335,6 +336,20 @@ class ImagePolicyTests(unittest.TestCase):
         self.assertEqual(enable['ansible.builtin.command']['argv'],
                          ['systemctl', 'enable', '--no-reload', 'networking.service'])
         self.assertEqual(enable['when'], install['when'])
+
+    def test_debian_vms_install_the_pyjwt_security_backport(self):
+        stage = task('image_configure', 'Stage the Debian PyJWT security backport')
+        install = task('image_configure', 'Install the Debian PyJWT security backport')
+        remove = task('image_configure', 'Remove the staged Debian PyJWT package')
+        condition = "golden_profile == 'debian-13' and golden_target != 'proxmox-lxc'"
+        self.assertEqual(stage['when'], condition)
+        self.assertEqual(install['when'], condition)
+        self.assertEqual(remove['when'], condition)
+        self.assertEqual(stage['ansible.builtin.copy']['dest'], '/var/tmp/python3-jwt-backport.deb')
+        self.assertEqual(install['ansible.builtin.apt']['deb'], '/var/tmp/python3-jwt-backport.deb')
+        package = ROOT / 'ansible/roles/image_configure/files' / stage['ansible.builtin.copy']['src']
+        self.assertEqual(hashlib.sha256(package.read_bytes()).hexdigest(),
+                         'f153c05ebd6bed868e3e95121a0419b9ac91f4cbe222085b030c947d5c41bd91')
 
     def test_build_dns_is_preserved_privately_around_package_installation(self):
         names = [item['name'] for item in tasks('image_configure')]
