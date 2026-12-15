@@ -670,6 +670,48 @@ class ReleaseTests(unittest.TestCase):
                 {**reports, release.digest(coverage): changed},
             )
 
+    def test_baseline_covers_configured_hardening_by_target(self):
+        guest_checks = {
+            "ZS-GI-ACCOUNT-001": "account-policy",
+            "ZS-GI-ACCOUNT-002": "account-file-permissions",
+            "ZS-GI-BANNER-001": "login-banners",
+            "ZS-GI-CORE-001": "core-dump-policy",
+            "ZS-GI-CRON-001": "cron-at-access",
+            "ZS-GI-JOURNAL-001": "journal-storage-policy",
+            "ZS-GI-LOCKOUT-001": "account-lockout-policy",
+            "ZS-GI-PAM-001": "password-quality-policy",
+            "ZS-GI-PAM-002": "password-history-policy",
+            "ZS-GI-SERVICES-001": "listening-services",
+            "ZS-GI-SESSION-001": "shell-session-timeout",
+            "ZS-GI-SSH-001": "effective-ssh-policy",
+            "ZS-GI-SUDO-001": "sudo-session-logging",
+            "ZS-GI-UMASK-001": "umask-policy",
+        }
+        vm_checks = {
+            "ZS-GI-APPARMOR-001": "apparmor-policy",
+            "ZS-GI-FILESYSTEM-001": "filesystem-module-policy",
+            "ZS-GI-FIREWALL-001": "firewall-policy",
+            "ZS-GI-NETWORK-001": "network-module-denylist",
+            "ZS-GI-SYSCTL-001": "sysctl-baseline",
+            "ZS-GI-TIME-001": "time-synchronization",
+        }
+        expected = {
+            "cloudstack-kvm": guest_checks | vm_checks,
+            "proxmox-kvm": guest_checks | vm_checks,
+            "proxmox-lxc": guest_checks,
+        }
+        for target, checks in expected.items():
+            with self.subTest(target=target):
+                self.assertEqual(
+                    {
+                        control_id: control["scanner_check"]
+                        for control_id, control in release.baseline_controls(
+                            target
+                        ).items()
+                    },
+                    checks,
+                )
+
     def test_baseline_requires_structured_scanner_report(self):
         self.use_baseline_approval()
         scanner = self.root / "scanner-report.json"

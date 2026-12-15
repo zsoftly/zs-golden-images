@@ -10,9 +10,29 @@
       "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
     },
     {
+      "id": "ZS-GI-ACCOUNT-002",
+      "scanner_check": "account-file-permissions",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
       "id": "ZS-GI-APPARMOR-001",
       "scanner_check": "apparmor-policy",
       "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    },
+    {
+      "id": "ZS-GI-BANNER-001",
+      "scanner_check": "login-banners",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-CORE-001",
+      "scanner_check": "core-dump-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-CRON-001",
+      "scanner_check": "cron-at-access",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
     },
     {
       "id": "ZS-GI-FIREWALL-001",
@@ -26,12 +46,32 @@
     },
     {
       "id": "ZS-GI-JOURNAL-001",
-      "scanner_check": "journal-permissions",
+      "scanner_check": "journal-storage-policy",
       "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
     },
     {
+      "id": "ZS-GI-LOCKOUT-001",
+      "scanner_check": "account-lockout-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-NETWORK-001",
+      "scanner_check": "network-module-denylist",
+      "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    },
+    {
       "id": "ZS-GI-PAM-001",
-      "scanner_check": "pam-password-policy",
+      "scanner_check": "password-quality-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-PAM-002",
+      "scanner_check": "password-history-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-SESSION-001",
+      "scanner_check": "shell-session-timeout",
       "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
     },
     {
@@ -50,9 +90,19 @@
       "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
     },
     {
+      "id": "ZS-GI-SUDO-001",
+      "scanner_check": "sudo-session-logging",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
       "id": "ZS-GI-TIME-001",
       "scanner_check": "time-synchronization",
       "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    },
+    {
+      "id": "ZS-GI-UMASK-001",
+      "scanner_check": "umask-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
     }
   ],
   "schema_version": 1

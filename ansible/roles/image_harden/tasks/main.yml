@@ -147,8 +147,8 @@
           'acceptance_source': 'signed-release-metadata',
           'target': golden_target,
           'configured': [
-            'ssh-key-only', 'password-quality', 'password-aging-defaults', 'root-password-lock',
-            'default-umask', 'account-file-permissions', 'core-dump-limit', 'password-history',
+            'ssh-key-only', 'password-quality', 'password-aging-defaults', 'inactive-account-expiry',
+            'root-password-lock', 'default-umask', 'account-file-permissions', 'core-dump-limit', 'password-history',
             'sudo-session-logging', 'persistent-journal', 'account-lockout', 'login-banners',
             'session-timeout', 'cron-access', 'journal-limits', 'coredump-storage'
           ] + (

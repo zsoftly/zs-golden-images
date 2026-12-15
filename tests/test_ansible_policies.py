@@ -336,25 +336,81 @@ class ImagePolicyTests(unittest.TestCase):
         self.assertNotIn('source_image_url', result)
         self.assertNotIn('source_image_sha256', result)
 
-    def test_lxc_coverage_never_claims_kernel_controls(self):
+    def test_build_hardening_record_has_exact_guest_scope(self):
         data = task("image_harden", "Record build-time hardening")[
             "ansible.builtin.copy"
         ]
-        env = jinja2.Environment(undefined=jinja2.StrictUndefined)
-        env.filters['to_nice_json'] = json.dumps
-        report = json.loads(env.from_string(data['content']).render(golden_target='proxmox-lxc'))
-        self.assertEqual(report["baseline"], "zsoftly-hardened")
-        self.assertEqual(report["baseline_version"], "v1")
-        self.assertEqual(report["coverage"], "build-time-only")
-        self.assertNotIn("cis_complete", report)
-        self.assertEqual(
-            report["manual_controls"], ["ZS-GI-JOURNAL-001", "ZS-GI-SERVICES-001"]
-        )
-        self.assertEqual(report['acceptance_source'], 'signed-release-metadata')
-        self.assertNotIn('promotion_allowed', report)
-        self.assertIn('kernel-modules', report['host_owned'])
-        self.assertNotIn('vm-sysctl-baseline', report['configured'])
-        self.assertIn('root-key-only-until-instance-admin-provisioned', report['provisioning_exceptions'])
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        environment.filters["to_nice_json"] = json.dumps
+        template = environment.from_string(data["content"])
+        guest_settings = {
+            "account-file-permissions",
+            "account-lockout",
+            "core-dump-limit",
+            "coredump-storage",
+            "cron-access",
+            "default-umask",
+            "inactive-account-expiry",
+            "journal-limits",
+            "login-banners",
+            "password-aging-defaults",
+            "password-history",
+            "password-quality",
+            "persistent-journal",
+            "root-password-lock",
+            "session-timeout",
+            "ssh-key-only",
+            "sudo-session-logging",
+        }
+        vm_settings = {
+            "apparmor",
+            "chrony-sources",
+            "filesystem-mounts",
+            "firewall",
+            "module-denylist",
+            "vm-sysctl-baseline",
+        }
+        for target in ("cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"):
+            with self.subTest(target=target):
+                report = json.loads(template.render(golden_target=target))
+                self.assertEqual(report["baseline"], "zsoftly-hardened")
+                self.assertEqual(report["baseline_version"], "v1")
+                self.assertEqual(report["coverage"], "build-time-only")
+                self.assertNotIn("cis_complete", report)
+                self.assertNotIn("promotion_allowed", report)
+                self.assertEqual(report["acceptance_source"], "signed-release-metadata")
+                self.assertCountEqual(
+                    report["manual_controls"],
+                    ["ZS-GI-JOURNAL-001", "ZS-GI-SERVICES-001"],
+                )
+                self.assertCountEqual(
+                    report["unimplemented"], ["auditd-rules", "bootloader-policy"]
+                )
+                if target == "proxmox-lxc":
+                    self.assertCountEqual(report["configured"], guest_settings)
+                    self.assertCountEqual(
+                        report["host_owned"],
+                        [
+                            "apparmor",
+                            "bootloader",
+                            "disk-partitioning",
+                            "filesystem-mounts",
+                            "firewall",
+                            "kernel-modules",
+                            "sysctl",
+                            "time-synchronization",
+                        ],
+                    )
+                    self.assertIn(
+                        "root-key-only-until-instance-admin-provisioned",
+                        report["provisioning_exceptions"],
+                    )
+                else:
+                    self.assertCountEqual(
+                        report["configured"], guest_settings | vm_settings
+                    )
+                    self.assertEqual(report["host_owned"], [])
+                    self.assertEqual(report["provisioning_exceptions"], [])
 
     def test_runtime_apt_sources_are_public_and_signed(self):
         data = task('image_cleanup', 'Configure signed public update repositories')['ansible.builtin.copy']
