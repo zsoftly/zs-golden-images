@@ -132,13 +132,42 @@
     - {path: /etc/group, group: root, mode: '0644'}
     - {path: /etc/shadow, group: root, mode: '0640'}
     - {path: /etc/gshadow, group: root, mode: '0640'}
-- name: Record explicit incomplete hardening coverage
+- name: Record build-time hardening
   ansible.builtin.copy:
     dest: /etc/golden-image-hardening.json
     owner: root
     group: root
     mode: '0644'
-    content: "{{ {'baseline': 'offline-l1-subset', 'cis_complete': false, 'acceptance_source': 'signed-release-metadata', 'target': golden_target, 'configured': ['ssh-key-only', 'password-quality', 'password-aging-defaults', 'root-password-lock', 'default-umask', 'account-file-permissions', 'core-dump-limit', 'password-history', 'sudo-session-logging', 'persistent-journal', 'account-lockout', 'login-banners', 'session-timeout', 'cron-access', 'journal-limits', 'coredump-storage'] + (['vm-sysctl-baseline', 'firewall', 'filesystem-mounts', 'module-denylist', 'apparmor', 'chrony-sources'] if golden_target != 'proxmox-lxc' else []), 'requires_runtime_evidence': ['effective-ssh-policy', 'service-health', 'pam-enforcement', 'complete-benchmark-audit'], 'host_owned': (['kernel-modules', 'sysctl', 'time-synchronization', 'bootloader', 'disk-partitioning', 'firewall', 'filesystem-mounts', 'apparmor'] if golden_target == 'proxmox-lxc' else []), 'provisioning_exceptions': (['root-key-only-until-instance-admin-provisioned'] if golden_target == 'proxmox-lxc' else []), 'manual_controls': ['2.1.23', '6.1.1.1.4'], 'unimplemented': ['auditd-rules', 'bootloader-policy']} | to_nice_json }}\n"
+    content: >-
+      {{
+        {
+          'baseline': 'zsoftly-hardened',
+          'baseline_version': 'v1',
+          'coverage': 'build-time-only',
+          'acceptance_source': 'signed-release-metadata',
+          'target': golden_target,
+          'configured': [
+            'ssh-key-only', 'password-quality', 'password-aging-defaults', 'inactive-account-expiry',
+            'root-password-lock', 'default-umask', 'account-file-permissions', 'core-dump-limit', 'password-history',
+            'sudo-session-logging', 'persistent-journal', 'account-lockout', 'login-banners',
+            'session-timeout', 'cron-access', 'journal-limits', 'coredump-storage'
+          ] + (
+            ['vm-sysctl-baseline', 'firewall', 'filesystem-mounts', 'module-denylist', 'apparmor', 'chrony-sources']
+            if golden_target != 'proxmox-lxc' else []
+          ),
+          'requires_runtime_evidence': ['effective-ssh-policy', 'service-health', 'pam-enforcement', 'baseline-assessment'],
+          'host_owned': (
+            ['kernel-modules', 'sysctl', 'time-synchronization', 'bootloader', 'disk-partitioning',
+             'firewall', 'filesystem-mounts', 'apparmor']
+            if golden_target == 'proxmox-lxc' else []
+          ),
+          'provisioning_exceptions': (
+            ['root-key-only-until-instance-admin-provisioned'] if golden_target == 'proxmox-lxc' else []
+          ),
+          'manual_controls': ['ZS-GI-JOURNAL-001', 'ZS-GI-SERVICES-001'],
+          'unimplemented': ['auditd-rules', 'bootloader-policy']
+        } | to_nice_json
+      }}{{ '\n' }}
 - name: Register password-history PAM policy
   ansible.builtin.copy:
     dest: /usr/share/pam-configs/zs-pwhistory

@@ -199,7 +199,7 @@ jobs:
             done
             echo
             if [[ "$passed" == true ]]; then
-              echo 'Native-tested candidate. Platform compatibility, full CIS coverage and release acceptance remain outstanding.'
+              echo 'Native-tested candidate. Platform compatibility, ZSoftly baseline coverage and release acceptance remain outstanding.'
             else
               echo 'Candidate pipeline incomplete. The operator must inspect private evidence before retrying.'
             fi

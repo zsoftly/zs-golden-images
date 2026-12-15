@@ -112,11 +112,11 @@ The LXC path runs all three phases in a private mount namespace with selected de
 
 Ansible owns the VM datasource list: `CloudStack`, `ConfigDrive`, and `None`. The DIB configuration does not add a competing datasource list. Verify both CloudStack metadata delivery paths during live acceptance.
 
-The offline hardening role writes an explicit `offline-l1-subset` record. It configures key-based SSH, local password policy, account lockout, login banners, session timeout, cron access, journal limits, core-dump storage, root password locking, and account-file permissions. VM images also configure the firewall, temporary filesystem mounts, kernel settings, module denylist, AppArmor, and chrony. Audit rules and bootloader policy still require separate coverage. Password-history enforcement is configured but requires runtime verification. Container images record kernel modules, sysctl, time synchronization, the firewall, filesystem mounts, and AppArmor as host-owned. Listening-port review and journal directory permissions are manual controls. This baseline does not claim a complete CIS Level 1 implementation until the signed audit says so.
+The offline hardening role configures key-based SSH, local password policy, account lockout, login banners, session timeout, cron access, journal limits, core-dump storage, root password locking, and account-file permissions. VM images also configure the firewall, temporary filesystem mounts, kernel settings, module denylist, AppArmor, and chrony. Proxmox operators supply the host controls listed in the [LXC deployment prerequisites](docs/baseline-release.md#proxmox-container-acceptance). The ZSoftly baseline assessment verifies running guest settings and uses manual evidence for controls such as listening ports and journal permissions.
 
 Debian records sudo invocations in `/var/log/sudo.log`. Ubuntu's `sudo-rs` sends them to syslog.
 
-In-image provenance and hardening records use `acceptance_source: signed-release-metadata`; release acceptance is recorded outside the immutable image. The hardening record's `cis_complete: false` describes the offline subset's coverage. It does not override a later signed release assessment. Candidate manifests and experimental audit reports still block promotion until their separate acceptance gates pass.
+In-image provenance and hardening records point to signed release metadata for the acceptance result. The image carries build-time settings. Security verifies their operation after boot and records release acceptance separately.
 
 Cleanup captures package versions, removes build identities and temporary state, resets machine identity, and prepares unique SSH host keys on first boot. It removes inherited resolver contents and DIB's resolver backup. VM cleanup also removes `/etc/.resolv.conf.systemd-resolved.bak` and `/run/systemd/resolve/stub-resolv.conf`, which package installation can populate with builder DNS settings. VM artifacts retain a resolver symlink to the stub generated at runtime; LXC archives contain an empty regular `/etc/resolv.conf` for Proxmox provisioning. Resolver generation and DNS after provisioning still require live acceptance. The adapter removes `/root/.ansible` after Ansible finishes its cleanup phase.
 
@@ -164,14 +164,14 @@ python3 scripts/release.py inspect "$CANDIDATE"
 
 This validates artifact checksums and format-specific structure, not successful boot or compatibility. VM inspection requires `qemu-img`. LXC inspection checks the rootfs archive and captured identities. It requires the archive root to be root-owned and mode `0755` so guest users can traverse `/`. It also requires an empty regular `etc/resolv.conf` and rejects a nonempty or nonregular `etc/resolv.conf.ORIG` when present.
 
-ZSoftly Security assigns an independent reviewer for each candidate. The reviewer must not have implemented that candidate and signs a private acceptance JSON after reviewing real acceptance evidence. The signed acceptance uses `schema_version: 1`, the exact `candidate_sha256` and `artifact_sha256`, an unexpired `expires` date, and an `evidence` array of `{path, sha256}` entries. Each named check must have `status: passed` and an `evidence` array referring to those hashes. Evidence paths resolve relative to the acceptance file.
+ZSoftly Security assigns an independent reviewer who did not implement the candidate. For a new release, the reviewer signs private acceptance JSON with `schema_version: 2`, the exact `candidate_sha256` and `artifact_sha256`, an unexpired `expires` date, and an `evidence` array of `{path, sha256}` entries. Each named check must have `status: passed` and an `evidence` array referring to those hashes. Evidence paths resolve relative to the acceptance file.
 
-- Common checks: `boot`, `clone_identity`, `network`, `dns`, `time`, `ansible_idempotency`, `patching`, `reboot`, `workload`, `rollback`, `secret_scan`, `vulnerability_scan`, `cis_coverage`, `cis_remediation`, and `wazuh_readiness`.
+- Common checks: `boot`, `clone_identity`, `network`, `dns`, `time`, `ansible_idempotency`, `patching`, `reboot`, `workload`, `rollback`, `secret_scan`, `vulnerability_scan`, `zsoftly_baseline_coverage`, `zsoftly_baseline_remediation`, and `wazuh_readiness`.
 - CloudStack checks: `cloud_init`, `guest_agent`, and `cloudstack_compatibility`.
 - Proxmox VM checks: `cloud_init`, `guest_agent`, and `proxmox_compatibility`.
 - Proxmox LXC checks: `unprivileged_lxc`, `container_provisioning`, and `proxmox_compatibility`.
 - `vulnerability_scan` metadata: scanner `tool` and `version`, `database_sha256`, `database_updated` date, `report_sha256` for the complete report, and `sbom_sha256`. The database must be no older than seven days. `fixable_critical` and `fixable_high` must be 0. `critical` and `high` must match `residual_findings`. Each residual entry records the CVE, package, severity, vendor status, vendor severity, justification, mitigation, review date, and expiry, and states that no fix is available and whether it is actively exploited. A residual critical finding that the vendor still rates critical or high, and any actively exploited finding, requires `accepted: true` from the maintainer. Other registered residuals do not. The full report is kept, and a Trivy report's counts must match the register.
-- `cis_coverage` must reference a reviewed Level 1 Server assessment for the exact image and target. See the [CIS evidence format](docs/level-1-release.md#cis-level-1-evidence).
+- `zsoftly_baseline_coverage` must reference a complete, reviewed assessment of the ZSoftly hardening baseline for the exact image and target. See the [hardening evidence format](docs/baseline-release.md#hardening-baseline-evidence).
 - `secret_scan` must inspect `/etc/resolv.conf`, `/etc/resolv.conf.ORIG`, `/etc/.resolv.conf.systemd-resolved.bak`, and `/run/systemd/resolve/stub-resolv.conf` for inherited nameservers and search domains, including inside VM disks that format inspection does not mount.
 
 Do not manufacture passing entries to exercise the release path. JSON evidence reporting incomplete coverage, unverified provenance, or blocked promotion prevents acceptance regardless of its filename or acceptance check. Text evidence carrying the audit adapter's matching blocked markers also prevents acceptance. Reviewers assess the evidence; the script verifies signatures, identities, hashes, required fields, and release policy. The existing experimental audit report alone cannot satisfy this gate.
@@ -210,19 +210,15 @@ cosign verify-blob SHA256SUMS \
 sha256sum -c SHA256SUMS
 ```
 
-Use [GitHub Releases](docs/level-1-release.md#github-releases) to distribute public image files. Stage and verify each qualifying image independently, then publish it without waiting for other operating systems or targets. The standing authority covers this GitHub publication. The release process runs outside the candidate builder. Legacy GPG verification is retained only for releases that were originally published with the legacy mechanism.
+Use [GitHub Releases](docs/baseline-release.md#github-releases) to distribute public image files. Stage and verify each qualifying image independently, then publish it without waiting for other operating systems or targets. The standing authority covers this GitHub publication. The release process runs outside the candidate builder.
 
-For private distribution, the S3 publisher requires a private destination JSON with `endpoint_url`, `bucket`, `prefix`, `region`, `canada_storage_approved: true`, and `conditional_writes_verified: true`. Infra verifies Canadian storage, conditional writes, object versioning, and checksum upload and readback before setting these flags. Configure credentials through the AWS CLI's approved credential provider.
-
-Object-storage publication is outside the standing authority. After the required infrastructure authorization, set `DESTINATION` to that private file:
-
-The existing private publisher and its GPG arguments are a legacy path for releases that were originally prepared with that mechanism. It is not a substitute for the keyless GitHub Release workflow.
+For a historical GPG release, verify its original archive and manifest with the trusted release signing fingerprint.
 
 ```bash
-GOLDEN_APPLY=publish python3 scripts/release.py publish "$RELEASE_DIR" "$DESTINATION" --signer "$SIGNER" --gpg-home "$GPG_HOME"
+python3 scripts/release.py verify "$RELEASE_DIR" --signer "$SIGNER" --gpg-home "$GPG_HOME"
 ```
 
-The publisher creates a versioned path and refuses collisions. It uploads the signature last, reads back object versions and checksums, and never deletes partial uploads or updates a moving `latest` pointer. Consumers must verify the complete signed release before use. The current uploader accepts objects up to 5,000,000,000 bytes; larger artifacts require reviewed multipart support. Publication does not register CloudStack or Proxmox templates. Retention and any later cleanup remain explicit infrastructure decisions.
+Object-storage publication and template registration require separate infrastructure approval.
 
 ## Experimental audit adapter
 
@@ -244,7 +240,7 @@ GOLDEN_APPLY=audit ./scripts/audit-guest.sh debian-13 "$BUNDLE" "$EVIDENCE"
 
 Repeat with `ubuntu-26.04` and a matching bundle. The runner checks the OS, KVM guest type, image provenance, audit commit, clean dependency tree, and executable checksum before executing checks with concurrency two. For the active pipeline, image provenance points to external acceptance metadata; it does not authorize the audit. The operator must identify an approved disposable clone. Never run this on an existing workload or a customer VM.
 
-Some upstream checks have side effects. The adapter disables Debian 1.2.2.1 (`apt update`), Ubuntu 7.2.3 (fixed temporary-file writes), Ubuntu 1.1.1.11 (an external helper), and 5.4.2.5 on both profiles (login shell startup). These omissions remain visible in the report and require replacement evidence. Auditing also reads sensitive host configuration. Treat the whole evidence directory, including raw JSON and stderr, as private; directories use mode 0700 and files 0600. Keep it in approved storage and never upload it to the public repository.
+Some upstream checks have side effects such as refreshing APT, writing temporary files, invoking an external helper, or running login shell startup. The adapter disables those operations and records the omissions. Keep sensitive host configuration and raw audit output in the private evidence directory. The adapter sets directory mode 0700 and file mode 0600.
 
 The report provides JSON and text with returned-check counts, not benchmark-control coverage. Its profile, benchmark, and commit fields are labeled `requested_*`: standalone raw JSON has unverified provenance, so current pins cannot establish which software produced an older or externally supplied file. It distinguishes passed, failed, skipped, error, unknown, and excepted checks. `not_applicable` stays zero because this adapter has no evidence-based applicability classifier. Skipped checks never mean not applicable. Empty, malformed, duplicate, or inconsistent results are rejected. The parser uses Syver's result enum and error field, not its `successful` boolean.
 
@@ -260,7 +256,7 @@ Downloaded projects retain their licenses and notices in the bundle. [Debian aud
 
 ## Acceptance still required
 
-Before promotion, verify cloud-init identity uniqueness, SSH recovery, DNS, networking, time synchronization, guest-agent response, second-run Ansible idempotency, patching, reboot recovery, and workload compatibility on an isolated clone. Record provisioning duration and compare it with the current process. Test rollback by provisioning from a retained approved template. Add the selected CIS control implementation, complete independent audit coverage, documented exceptions, and managed enrollment gate before claiming the original security objective is complete.
+Before promotion, verify cloud-init identity uniqueness, SSH recovery, DNS, networking, time synchronization, guest-agent response, second-run Ansible idempotency, patching, reboot recovery, and workload compatibility on an isolated clone. Record provisioning duration and compare it with the current process. Test rollback by provisioning from a retained approved template. Complete the ZSoftly baseline assessment, document exceptions, and verify Wazuh readiness under the intended managed policy.
 
 The base contains no enrollment credentials or enrolled Wazuh identity. Public images must not automatically grant organization staff access or enroll into an organization's security manager.
 

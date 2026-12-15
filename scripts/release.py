@@ -2,19 +2,19 @@
 """Validate, sign and publish approved artifacts."""
 
 import argparse
-import base64
+from collections import Counter
 import datetime
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[1]
 PROFILES = {"debian-13", "ubuntu-26.04"}
@@ -24,12 +24,28 @@ COMMON_CHECKS = {
     "patching", "reboot", "workload", "rollback", "secret_scan",
     "vulnerability_scan", "cis_coverage", "cis_remediation", "wazuh_readiness",
 }
+BASELINE_COMMON_CHECKS = {
+    "boot",
+    "clone_identity",
+    "network",
+    "dns",
+    "time",
+    "ansible_idempotency",
+    "patching",
+    "reboot",
+    "workload",
+    "rollback",
+    "secret_scan",
+    "vulnerability_scan",
+    "zsoftly_baseline_coverage",
+    "zsoftly_baseline_remediation",
+    "wazuh_readiness",
+}
 TARGET_CHECKS = {
     "cloudstack-kvm": {"cloud_init", "guest_agent", "cloudstack_compatibility"},
     "proxmox-kvm": {"cloud_init", "guest_agent", "proxmox_compatibility"},
     "proxmox-lxc": {"unprivileged_lxc", "container_provisioning", "proxmox_compatibility"},
 }
-MAX_OBJECT = 5_000_000_000
 GITHUB_REPOSITORY = "zsoftly/zs-golden-images"
 GITHUB_MAX_ASSET = 2 * 1024**3
 SIGSTORE_ISSUER = "https://token.actions.githubusercontent.com"
@@ -39,6 +55,8 @@ SIGSTORE_IDENTITY = (
 )
 SIGSTORE_BUNDLE = "SHA256SUMS.sigstore.json"
 KEYLESS_METADATA = ("release.json", "sbom.cdx.json", "provenance.json")
+BASELINE_CATALOG = REPO / "audit/zsoftly-hardening-baseline-v1.json"
+MAX_SNAPSHOT_BYTES = 64 * 1024**2
 
 
 def require(condition, message):
@@ -48,10 +66,39 @@ def require(condition, message):
 
 def digest(path):
     result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
+    with regular(path).open("rb") as stream:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
     return result.hexdigest()
+
+
+def digest_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def snapshot(path):
+    path = Path(path).absolute()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    try:
+        metadata = os.fstat(descriptor)
+        require(
+            stat.S_ISREG(metadata.st_mode),
+            f"Expected regular file: {path}",
+        )
+        require(
+            metadata.st_size <= MAX_SNAPSHOT_BYTES,
+            f"Snapshot exceeds {MAX_SNAPSHOT_BYTES} byte limit: {path}",
+        )
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            contents = stream.read(MAX_SNAPSHOT_BYTES + 1)
+        require(
+            len(contents) <= MAX_SNAPSHOT_BYTES,
+            f"Snapshot exceeds {MAX_SNAPSHOT_BYTES} byte limit: {path}",
+        )
+        return contents
+    finally:
+        os.close(descriptor)
 
 
 def regular(path):
@@ -61,13 +108,18 @@ def regular(path):
 
 
 def load(path):
+    return load_bytes(snapshot(path))
+
+
+def load_bytes(data):
     def unique(pairs):
         obj = {}
         for key, value in pairs:
             require(key not in obj, f"Duplicate JSON key: {key}")
             obj[key] = value
         return obj
-    return json.loads(regular(path).read_text(), object_pairs_hook=unique)
+
+    return json.loads(data, object_pairs_hook=unique)
 
 
 def run(argv):
@@ -94,9 +146,17 @@ def verify_signature(data, signature, expected, home):
             "Expired, revoked or invalid signature")
 
 
-def candidate(path):
-    path = regular(path)
-    data = load(path)
+def verify_snapshot_signature(data, signature, expected, home):
+    with tempfile.TemporaryDirectory() as temporary:
+        snapshot_path = Path(temporary) / "approval.json"
+        snapshot_path.write_bytes(data)
+        verify_signature(snapshot_path, signature, expected, home)
+
+
+def candidate(path, *, with_snapshot=False):
+    path = Path(path).absolute()
+    candidate_bytes = snapshot(path)
+    data = load_bytes(candidate_bytes)
     require(isinstance(data, dict), "Candidate must be a JSON object")
     require(data.get("schema_version") == 1, "Unsupported candidate schema")
     require(data.get("profile") in PROFILES and data.get("target") in TARGETS,
@@ -113,6 +173,8 @@ def candidate(path):
     require(artifact.name.endswith(TARGETS[data["target"]]), "Wrong artifact extension")
     require(artifact.stat().st_size > 0 and digest(artifact) == item.get("sha256"),
             "Artifact missing, empty or checksum mismatch")
+    if with_snapshot:
+        return data, artifact, candidate_bytes
     return data, artifact
 
 
@@ -163,11 +225,57 @@ def cis_benchmark(profile):
     return {"family": "CIS", "profile": profile, "version": version, "level": 1, "system_type": "Server"}
 
 
+def baseline_catalog():
+    catalog = load(BASELINE_CATALOG)
+    require(
+        isinstance(catalog, dict)
+        and catalog.get("schema_version") == 1
+        and isinstance(catalog.get("baseline"), dict)
+        and set(catalog["baseline"]) == {"name", "version"}
+        and catalog["baseline"].get("name") == "zsoftly-hardened"
+        and isinstance(catalog["baseline"].get("version"), str)
+        and catalog["baseline"]["version"]
+        and isinstance(catalog.get("controls"), list)
+        and catalog["controls"],
+        "Invalid ZSoftly hardening baseline catalog",
+    )
+    identifiers = set()
+    for control in catalog["controls"]:
+        require(
+            isinstance(control, dict)
+            and set(control) == {"id", "scanner_check", "targets"}
+            and isinstance(control["id"], str)
+            and re.fullmatch(r"ZS-GI-[A-Z]+-[0-9]{3}", control["id"])
+            and control["id"] not in identifiers
+            and isinstance(control["scanner_check"], str)
+            and re.fullmatch(r"[a-z][a-z0-9-]*", control["scanner_check"])
+            and isinstance(control["targets"], list)
+            and control["targets"]
+            and set(control["targets"]) <= set(TARGETS),
+            "Invalid ZSoftly hardening baseline control",
+        )
+        identifiers.add(control["id"])
+    return catalog
+
+
+def hardening_baseline():
+    catalog = baseline_catalog()
+    return {**catalog["baseline"], "inventory_sha256": digest(BASELINE_CATALOG)}
+
+
+def baseline_controls(target):
+    return {
+        control["id"]: control
+        for control in baseline_catalog()["controls"]
+        if target in control["targets"]
+    }
+
+
 CLEARED_VENDOR_STATUS = {"not-affected", "fixed-in-installed-version"}
 MATERIAL_VENDOR_SEVERITY = {"critical", "high"}
 
 
-def verify_vulnerability_scan(scan, checks, reports):
+def verify_vulnerability_scan(scan, checks, reports, *, structured_report=False):
     require(
         isinstance(scan.get("tool"), str)
         and scan["tool"]
@@ -208,27 +316,50 @@ def verify_vulnerability_scan(scan, checks, reports):
         reviewed = datetime.date.fromisoformat(item.get("review_date", ""))
         expires = datetime.date.fromisoformat(item.get("expires", ""))
         require(reviewed <= today <= expires, f"Residual finding review is missing or expired: {item.get('cve')}")
-        needs_acceptance = (item["actively_exploited"] is True or
-                            (item["severity"] == "critical" and
-                             item["vendor_severity"].lower() in MATERIAL_VENDOR_SEVERITY and
-                             item["vendor_status"] not in CLEARED_VENDOR_STATUS))
+        needs_acceptance = item["actively_exploited"] is True or (
+            item["vendor_severity"].lower() in MATERIAL_VENDOR_SEVERITY
+            and item["vendor_status"] not in CLEARED_VENDOR_STATUS
+        )
         if needs_acceptance:
-            require(item.get("accepted") is True,
-                    f"Unresolved critical or exploited finding needs explicit approval: {item.get('cve')}")
+            require(
+                item.get("accepted") is True,
+                "Unresolved vendor high/critical or exploited finding needs explicit approval: "
+                f"{item.get('cve')}",
+            )
     report = reports.get(scan["report_sha256"])
+    if structured_report:
+        require(
+            isinstance(report, dict) and isinstance(report.get("Results"), list),
+            "Schema v2 approval needs a structured vulnerability scanner report",
+        )
     if isinstance(report, dict) and isinstance(report.get("Results"), list):
         observed = {"critical": 0, "high": 0, "fixable_critical": 0, "fixable_high": 0}
+        findings = Counter()
         for result in report["Results"]:
             for vuln in result.get("Vulnerabilities") or []:
                 severity = str(vuln.get("Severity", "")).lower()
                 if severity not in {"critical", "high"}:
                     continue
+                finding = (vuln.get("VulnerabilityID"), vuln.get("PkgName"), severity)
+                require(
+                    all(isinstance(item, str) and item for item in finding[:2]),
+                    "Structured vulnerability report has an invalid finding identity",
+                )
+                findings[finding] += 1
                 observed[severity] += 1
                 if vuln.get("FixedVersion"):
                     observed["fixable_" + severity] += 1
         require(observed["critical"] == scan["critical"] and observed["high"] == scan["high"] and
                 observed["fixable_critical"] == 0 and observed["fixable_high"] == 0,
                 "Full vulnerability report does not match the residual register")
+        if structured_report:
+            residual_findings = Counter(
+                (item["cve"], item["package"], item["severity"]) for item in residuals
+            )
+            require(
+                residual_findings == findings,
+                "Residual register must match the vulnerability scanner report",
+            )
 
 
 def verify_cis_coverage(data, checks, reports):
@@ -272,14 +403,71 @@ def verify_cis_coverage(data, checks, reports):
             "CIS assessment has no passing guest controls")
 
 
+def verify_baseline_coverage(data, accepted, checks, reports):
+    baseline = hardening_baseline()
+    require(
+        accepted.get("hardening_baseline") == baseline,
+        "Approval does not bind the repository-pinned ZSoftly hardening baseline",
+    )
+    coverage = checks["zsoftly_baseline_coverage"]["evidence"]
+    require(len(coverage) == 1, "Supply one reviewed ZSoftly baseline coverage report")
+    report_hash = coverage[0]
+    report = reports[report_hash]
+    require(
+        isinstance(report, dict)
+        and report.get("schema_version") == 1
+        and report.get("hardening_baseline") == baseline
+        and report.get("coverage") == "complete"
+        and report.get("raw_provenance") == "verified"
+        and report.get("promotion_allowed") is True
+        and report.get("target") == data["target"]
+        and report.get("artifact_sha256") == data["artifact"]["sha256"],
+        "ZSoftly baseline coverage must bind the inventory, target, and image digest",
+    )
+    controls = baseline_controls(data["target"])
+    results = report.get("controls")
+    require(
+        isinstance(results, dict) and set(results) == set(controls),
+        "ZSoftly baseline coverage must assess every applicable control",
+    )
+    for control_id, result in results.items():
+        require(
+            isinstance(result, dict), f"Invalid ZSoftly baseline result: {control_id}"
+        )
+        disposition = result.get("disposition")
+        require(
+            disposition in {"passed", "not_applicable", "manual_verified"}
+            and result.get("scanner_check") == controls[control_id]["scanner_check"],
+            f"ZSoftly baseline control has an invalid disposition or scanner mapping: {control_id}",
+        )
+        proof = result.get("evidence_sha256")
+        require(
+            proof in reports and proof != report_hash,
+            f"ZSoftly baseline control is missing bound supporting evidence: {control_id}",
+        )
+        if disposition != "passed":
+            require(
+                isinstance(result.get("rationale"), str)
+                and result["rationale"].strip(),
+                f"ZSoftly baseline disposition requires a rationale: {control_id}",
+            )
+    require(
+        any(result["disposition"] == "passed" for result in results.values()),
+        "ZSoftly baseline assessment has no passing controls",
+    )
+
+
 def approval(candidate_path, approval_path, signature, reviewer, home):
-    data, artifact = candidate(candidate_path)
-    verify_signature(approval_path, signature, reviewer, home)
-    accepted = load(approval_path)
+    data, artifact, candidate_bytes = candidate(candidate_path, with_snapshot=True)
+    approval_bytes = snapshot(approval_path)
+    verify_snapshot_signature(approval_bytes, signature, reviewer, home)
+    accepted = load_bytes(approval_bytes)
     require(isinstance(accepted, dict), "Approval must be a JSON object")
-    require(accepted.get("schema_version") == 1, "Unsupported approval schema")
-    require(accepted.get("candidate_sha256") == digest(candidate_path),
-            "Approval is for another candidate manifest")
+    require(accepted.get("schema_version") in {1, 2}, "Unsupported approval schema")
+    require(
+        accepted.get("candidate_sha256") == digest_bytes(candidate_bytes),
+        "Approval is for another candidate manifest",
+    )
     require(accepted.get("artifact_sha256") == digest(artifact),
             "Approval is for another artifact")
     require(
@@ -292,38 +480,63 @@ def approval(candidate_path, approval_path, signature, reviewer, home):
     require(isinstance(evidence, list) and evidence, "No test evidence")
     hashes = set()
     reports = {}
+    evidence_bytes = {}
     for item in evidence:
-        file = regular(Path(approval_path).parent / item["path"])
-        require(digest(file) == item.get("sha256"), "Test evidence checksum mismatch")
+        file = Path(approval_path).parent / item["path"]
+        contents = snapshot(file)
+        require(
+            digest_bytes(contents) == item.get("sha256"),
+            "Test evidence checksum mismatch",
+        )
         require(item["sha256"] not in hashes, "Duplicate evidence identity")
         hashes.add(item["sha256"])
         try:
-            report = load(file)
+            report = load_bytes(contents)
         except (json.JSONDecodeError, UnicodeDecodeError) as error:
             if isinstance(error, json.JSONDecodeError):
-                require(not re.search(r"^(?:Coverage:\s*incomplete\b|Promotion:\s*BLOCKED\b|"
-                                      r"Raw input provenance:\s*unverified\b)", error.doc,
-                                      re.MULTILINE | re.IGNORECASE),
-                        "Incomplete or unverified audit evidence cannot approve release")
+                require(
+                    not re.search(
+                        r"^(?:Coverage:\s*incomplete\b|Promotion:\s*BLOCKED\b|"
+                        r"Raw input provenance:\s*unverified\b)",
+                        error.doc,
+                        re.MULTILINE | re.IGNORECASE,
+                    ),
+                    "Incomplete or unverified audit evidence cannot approve release",
+                )
             if file.suffix == ".json":
                 raise
             report = None
         reports[item["sha256"]] = report
+        evidence_bytes[item["sha256"]] = contents
         if isinstance(report, dict):
             require(report.get("coverage") != "incomplete" and
                     report.get("promotion_allowed") is not False and
                     report.get("raw_provenance") != "unverified",
                     "Incomplete or unverified audit evidence cannot approve release")
     checks = accepted.get("checks", {})
-    required = COMMON_CHECKS | TARGET_CHECKS[data["target"]]
+    required_common = (
+        COMMON_CHECKS if accepted["schema_version"] == 1 else BASELINE_COMMON_CHECKS
+    )
+    required = required_common | TARGET_CHECKS[data["target"]]
     require(set(checks) == required, "Missing or unexpected acceptance checks")
     for name, result in checks.items():
         require(result.get("status") == "passed" and isinstance(result.get("evidence"), list)
                 and result["evidence"] and set(result["evidence"]) <= hashes,
                 f"Acceptance check has no passing bound evidence: {name}")
-    verify_cis_coverage(data, checks, reports)
-    verify_vulnerability_scan(accepted.get("vulnerability_scan", {}), checks, reports)
+    if accepted["schema_version"] == 1:
+        verify_cis_coverage(data, checks, reports)
+    else:
+        verify_baseline_coverage(data, accepted, checks, reports)
+    verify_vulnerability_scan(
+        accepted.get("vulnerability_scan", {}),
+        checks,
+        reports,
+        structured_report=accepted["schema_version"] == 2,
+    )
     inspect_artifact(artifact, data["target"])
+    accepted["_candidate_sha256"] = digest_bytes(candidate_bytes)
+    accepted["_approval_sha256"] = digest_bytes(approval_bytes)
+    accepted["_evidence_bytes"] = evidence_bytes
     return data, artifact, accepted
 
 
@@ -353,7 +566,7 @@ def checksum_entries(directory, names):
 
 
 def public_sbom_data(source):
-    source = load(source)
+    source = load_bytes(source) if isinstance(source, bytes) else load(source)
     require(
         isinstance(source, dict)
         and source.get("bomFormat") == "CycloneDX"
@@ -410,29 +623,124 @@ def write_public_sbom(source, output, expected=None):
     return output, actual
 
 
-def public_sbom(accepted, approval_path, output):
+def public_sbom(accepted, output):
     scan = accepted["vulnerability_scan"]
     source_hash = scan["sbom_sha256"]
-    matches = [
-        item for item in accepted["evidence"] if item.get("sha256") == source_hash
-    ]
-    require(len(matches) == 1, "Approved source SBOM is missing or ambiguous")
-    source = regular(Path(approval_path).parent / matches[0]["path"])
-    return write_public_sbom(source, output, scan["public_sbom_sha256"])
+    source = accepted["_evidence_bytes"].get(source_hash)
+    require(source is not None, "Approved source SBOM is missing or ambiguous")
+    document = json.dumps(public_sbom_data(source), sort_keys=True, indent=2) + "\n"
+    actual = hashlib.sha256(document.encode("utf-8")).hexdigest()
+    require(
+        actual == scan["public_sbom_sha256"],
+        "Public SBOM checksum does not match the signed approval",
+    )
+    Path(output).write_text(document, encoding="utf-8", newline="\n")
+    return output, actual
 
 
 def public_test_summary():
     return {
         "acceptance": "passed",
-        "cis_level_1": "passed",
+        "hardening_baseline": "passed",
         "platform_tests": "passed",
         "vulnerability_scan": "passed",
     }
 
 
-def keyless_metadata(directory):
+def keyless_metadata(directory, *, allow_legacy=False):
     directory = Path(directory)
     data, artifact = candidate(directory / "release.json")
+    if allow_legacy and "cis_level_1" in data:
+        return legacy_keyless_metadata(directory, data, artifact)
+    allowed_metadata = {
+        "schema_version",
+        "profile",
+        "target",
+        "version",
+        "source_commit",
+        "artifact",
+        "hardening_baseline",
+        "candidate_sha256",
+        "approval_sha256",
+        "signing",
+        "test_summary",
+    }
+    require(
+        set(data) == allowed_metadata
+        and set(data["artifact"]) == {"path", "sha256"}
+        and data["hardening_baseline"] == hardening_baseline()
+        and data["signing"]
+        == {
+            "format": "sigstore-keyless",
+            "issuer": SIGSTORE_ISSUER,
+            "certificate_identity": SIGSTORE_IDENTITY,
+        }
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", data[key])
+            for key in ("candidate_sha256", "approval_sha256")
+        ),
+        "Invalid public ZSoftly baseline release metadata",
+    )
+    require(
+        artifact.parent.resolve() == directory.resolve()
+        and data["artifact"]["path"] == artifact.name,
+        "Artifact must be inside release directory",
+    )
+    sbom = load(directory / "sbom.cdx.json")
+    require(
+        sbom == public_sbom_data(directory / "sbom.cdx.json"),
+        "Release SBOM is not the public CycloneDX projection",
+    )
+    require(
+        data.get("test_summary") == public_test_summary(),
+        "Release test summary is missing or contains private details",
+    )
+    provenance = load(directory / "provenance.json")
+    allowed = {
+        "schema_version",
+        "repository",
+        "profile",
+        "target",
+        "version",
+        "source_commit",
+        "artifact_sha256",
+        "candidate_sha256",
+        "approval_sha256",
+        "hardening_baseline",
+        "sbom_sha256",
+        "build_run_id",
+        "build_run_url",
+    }
+    require(
+        set(provenance) == allowed
+        and provenance["schema_version"] == 1
+        and provenance["repository"] == GITHUB_REPOSITORY,
+        "Invalid public provenance",
+    )
+    for key in ("profile", "target", "version", "source_commit"):
+        require(
+            provenance[key] == data[key], "Provenance does not match release metadata"
+        )
+    require(
+        provenance["artifact_sha256"] == data["artifact"]["sha256"]
+        and provenance["candidate_sha256"] == data.get("candidate_sha256")
+        and provenance["approval_sha256"] == data.get("approval_sha256")
+        and provenance["hardening_baseline"] == data["hardening_baseline"]
+        and provenance["sbom_sha256"] == digest(directory / "sbom.cdx.json"),
+        "Provenance hashes do not match release",
+    )
+    require(
+        type(provenance["build_run_id"]) is int
+        and provenance["build_run_id"] > 0
+        and provenance["build_run_url"]
+        == f"https://github.com/{GITHUB_REPOSITORY}/actions/runs/{provenance['build_run_id']}",
+        "Invalid public build run provenance",
+    )
+    return data, artifact, provenance
+
+
+def legacy_keyless_metadata(directory, data, artifact):
+    """Verify historical keyless bundles without allowing them to be promoted."""
     allowed_metadata = {
         "schema_version",
         "profile",
@@ -460,23 +768,29 @@ def keyless_metadata(directory):
             re.fullmatch(r"[0-9a-f]{64}", data[key])
             for key in ("candidate_sha256", "approval_sha256")
         ),
-        "Invalid public release metadata",
+        "Invalid historical keyless release metadata",
     )
     require(
-        artifact.parent.resolve() == directory.resolve()
+        artifact.parent.resolve() == Path(directory).resolve()
         and data["artifact"]["path"] == artifact.name,
         "Artifact must be inside release directory",
     )
-    sbom = load(directory / "sbom.cdx.json")
+    sbom = load(Path(directory) / "sbom.cdx.json")
     require(
-        sbom == public_sbom_data(directory / "sbom.cdx.json"),
+        sbom == public_sbom_data(Path(directory) / "sbom.cdx.json"),
         "Release SBOM is not the public CycloneDX projection",
     )
     require(
-        data.get("test_summary") == public_test_summary(),
-        "Release test summary is missing or contains private details",
+        data.get("test_summary")
+        == {
+            "acceptance": "passed",
+            "cis_level_1": "passed",
+            "platform_tests": "passed",
+            "vulnerability_scan": "passed",
+        },
+        "Historical release test summary is invalid",
     )
-    provenance = load(directory / "provenance.json")
+    provenance = load(Path(directory) / "provenance.json")
     allowed = {
         "schema_version",
         "repository",
@@ -495,7 +809,7 @@ def keyless_metadata(directory):
         set(provenance) == allowed
         and provenance["schema_version"] == 1
         and provenance["repository"] == GITHUB_REPOSITORY,
-        "Invalid public provenance",
+        "Invalid historical public provenance",
     )
     for key in ("profile", "target", "version", "source_commit"):
         require(
@@ -503,9 +817,9 @@ def keyless_metadata(directory):
         )
     require(
         provenance["artifact_sha256"] == data["artifact"]["sha256"]
-        and provenance["candidate_sha256"] == data.get("candidate_sha256")
-        and provenance["approval_sha256"] == data.get("approval_sha256")
-        and provenance["sbom_sha256"] == digest(directory / "sbom.cdx.json"),
+        and provenance["candidate_sha256"] == data["candidate_sha256"]
+        and provenance["approval_sha256"] == data["approval_sha256"]
+        and provenance["sbom_sha256"] == digest(Path(directory) / "sbom.cdx.json"),
         "Provenance hashes do not match release",
     )
     require(
@@ -518,9 +832,9 @@ def keyless_metadata(directory):
     return data, artifact, provenance
 
 
-def verify_keyless_contents(directory, *, signed=False):
+def verify_keyless_contents(directory, *, signed=False, allow_legacy=False):
     directory = Path(directory)
-    data, artifact, provenance = keyless_metadata(directory)
+    data, artifact, provenance = keyless_metadata(directory, allow_legacy=allow_legacy)
     expected = {artifact.name, *KEYLESS_METADATA}
     checksum_entries(directory, expected)
     expected.add("SHA256SUMS")
@@ -538,7 +852,9 @@ def verify_keyless_unsigned(directory):
 
 
 def verify_keyless_release(directory):
-    data, provenance = verify_keyless_contents(directory, signed=True)
+    data, provenance = verify_keyless_contents(
+        directory, signed=True, allow_legacy=True
+    )
     directory = Path(directory)
     bundle = regular(directory / SIGSTORE_BUNDLE)
     run(
@@ -558,26 +874,10 @@ def verify_keyless_release(directory):
 
 
 def prepare(args):
-    data, artifact, accepted = approval(args.candidate, args.approval, args.approval_signature,
-                                        args.reviewer, args.gpg_home)
-    output = new_directory(args.output)
-    name = f"zs-{data['profile']}-{data['target']}-{data['version']}{TARGETS[data['target']]}"
-    shutil.copyfile(artifact, output / name)
-    require(digest(output / name) == data["artifact"]["sha256"], "Artifact changed while copying")
-    metadata = {key: data[key] for key in ("schema_version", "profile", "target", "version", "source_commit")}
-    metadata.update(artifact={"path": name, "sha256": digest(output / name)},
-                    cis_level_1=cis_benchmark(data["profile"]),
-                    candidate_sha256=digest(args.candidate), approval_sha256=digest(args.approval),
-                    evidence_sha256=sorted(item["sha256"] for item in accepted["evidence"]),
-                    reviewer_fingerprint=fingerprint(args.reviewer),
-                    release_fingerprint=fingerprint(args.signer))
-    (output / "release.json").write_text(json.dumps(metadata, sort_keys=True, indent=2) + "\n")
-    sums = "".join(f"{digest(output / file)}  {file}\n" for file in sorted([name, "release.json"]))
-    (output / "SHA256SUMS").write_text(sums)
-    run(["gpg", "--batch", "--homedir", args.gpg_home, "--local-user", fingerprint(args.signer),
-         "--armor", "--output", output / "SHA256SUMS.asc", "--detach-sign", output / "SHA256SUMS"])
-    verify_release(output, args.signer, args.gpg_home)
-    print(f"[OK] Signed release prepared at {output}; nothing published")
+    raise ValueError(
+        "Legacy GPG release preparation is retired. Verify historical releases only; "
+        "new releases require prepare-keyless and ZSoftly baseline approval schema v2"
+    )
 
 
 def prepare_keyless(args):
@@ -588,6 +888,10 @@ def prepare_keyless(args):
         args.reviewer,
         args.gpg_home,
     )
+    require(
+        accepted["schema_version"] == 2,
+        "New keyless releases require ZSoftly baseline approval schema v2",
+    )
     output = new_directory(args.output)
     name = f"zs-{data['profile']}-{data['target']}-{data['version']}{TARGETS[data['target']]}"
     shutil.copyfile(artifact, output / name)
@@ -595,18 +899,16 @@ def prepare_keyless(args):
         digest(output / name) == data["artifact"]["sha256"],
         "Artifact changed while copying",
     )
-    _, public_sbom_sha256 = public_sbom(
-        accepted, args.approval, output / "sbom.cdx.json"
-    )
+    _, public_sbom_sha256 = public_sbom(accepted, output / "sbom.cdx.json")
     metadata = {
         key: data[key]
         for key in ("schema_version", "profile", "target", "version", "source_commit")
     }
     metadata.update(
         artifact={"path": name, "sha256": digest(output / name)},
-        cis_level_1=cis_benchmark(data["profile"]),
-        candidate_sha256=digest(args.candidate),
-        approval_sha256=digest(args.approval),
+        hardening_baseline=hardening_baseline(),
+        candidate_sha256=accepted["_candidate_sha256"],
+        approval_sha256=accepted["_approval_sha256"],
         test_summary=public_test_summary(),
         signing={
             "format": "sigstore-keyless",
@@ -624,6 +926,7 @@ def prepare_keyless(args):
         "artifact_sha256": metadata["artifact"]["sha256"],
         "candidate_sha256": metadata["candidate_sha256"],
         "approval_sha256": metadata["approval_sha256"],
+        "hardening_baseline": metadata["hardening_baseline"],
         "sbom_sha256": public_sbom_sha256,
         "build_run_id": accepted["build_run_id"],
         "build_run_url": f"https://github.com/{GITHUB_REPOSITORY}/actions/runs/{accepted['build_run_id']}",
@@ -659,55 +962,10 @@ def verify_release(directory, signer, home):
 
 
 def publish(args):
-    require(os.environ.get("GOLDEN_APPLY") == "publish", "Set GOLDEN_APPLY=publish only after release approval")
-    directory = Path(args.directory)
-    data = verify_release(directory, args.signer, args.gpg_home)
-    config = load(args.destination)
-    require(set(config) == {"endpoint_url", "bucket", "prefix", "region", "canada_storage_approved", "conditional_writes_verified"},
-            "Unexpected destination keys")
-    endpoint = urlsplit(config["endpoint_url"])
-    require(endpoint.scheme == "https" and endpoint.hostname and not endpoint.username and
-            not endpoint.password and not endpoint.query and not endpoint.fragment,
-            "Destination requires an authenticated HTTPS endpoint without embedded credentials")
-    require(config["canada_storage_approved"] is True and config["conditional_writes_verified"] is True,
-            "Infra must confirm Canadian storage and conditional writes before publication")
-    require(bool(re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", config["bucket"])), "Invalid bucket")
-    prefix = config["prefix"]
-    require(bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9/_-]*", prefix)) and
-            "//" not in prefix, "Invalid prefix")
-    require(bool(re.fullmatch(r"[a-z0-9-]+", config["region"])), "Invalid region")
-    key = f"{prefix.rstrip('/')}/{data['profile']}/{data['target']}/{data['version']}"
-    base = ["aws", "--endpoint-url", config["endpoint_url"], "--region", config["region"], "s3api"]
-    versioning = json.loads(run(base + ["get-bucket-versioning", "--bucket", config["bucket"]]))
-    require(versioning.get("Status") == "Enabled", "Bucket versioning must be enabled")
-    files = [data["artifact"]["path"], "release.json", "SHA256SUMS", "SHA256SUMS.asc"]
-    expected = {line.split("  ")[1]: line.split("  ")[0]
-                for line in (directory / "SHA256SUMS").read_text().splitlines()}
-    expected.update({name: digest(directory / name) for name in ("SHA256SUMS", "SHA256SUMS.asc")})
-    # Reverify after capturing the exact signed set. Server-side checksums bind uploaded bytes.
-    require(verify_release(directory, args.signer, args.gpg_home) == data,
-            "Release metadata changed before upload")
-    require(all((directory / file).stat().st_size <= MAX_OBJECT for file in files),
-            "Single-object uploader supports artifacts up to 5 GiB; larger releases need reviewed multipart support")
-    # Conditional writes fail closed on a collision. Never delete partial uploads or move a latest pointer.
-    for name in files:
-        file = regular(directory / name)
-        require(digest(file) == expected[name], "Release changed before upload")
-        size = file.stat().st_size
-        checksum = base64.b64encode(bytes.fromhex(expected[name])).decode("ascii")
-        result = json.loads(run(base + ["put-object", "--bucket", config["bucket"], "--key", f"{key}/{name}",
-                            "--body", file, "--if-none-match", "*", "--checksum-algorithm", "SHA256",
-                            "--checksum-sha256", checksum]))
-        require(result.get("ChecksumSHA256") == checksum and
-                isinstance(result.get("VersionId"), str) and result["VersionId"] not in {"", "null"},
-                "Storage did not confirm uploaded checksum and version")
-        observed = json.loads(run(base + ["head-object", "--bucket", config["bucket"],
-                                       "--key", f"{key}/{name}", "--version-id", result["VersionId"],
-                                       "--checksum-mode", "ENABLED"]))
-        require(observed.get("ChecksumSHA256") == checksum and
-                observed.get("VersionId") == result["VersionId"] and observed.get("ContentLength") == size,
-                "Published object readback does not match release")
-    print(f"[OK] Published version {data['version']}; consumers must verify SHA256SUMS.asc before use")
+    raise ValueError(
+        "Legacy GPG object-storage publication is retired. New public releases use "
+        "the keyless GitHub release workflow; historical releases remain verifiable"
+    )
 
 
 def github_api(endpoint, *flags):
@@ -745,75 +1003,10 @@ def github_tag(tag, commit, published=False):
 
 
 def publish_github(args):
-    require(os.environ.get("GOLDEN_APPLY") == "publish", "Set GOLDEN_APPLY=publish only after release approval")
-    directory = Path(args.directory).resolve()
-    require("#" not in str(directory), "GitHub release directory must not contain a label separator (#)")
-    data = verify_release(directory, args.signer, args.gpg_home)
-    require(data.get("cis_level_1") == cis_benchmark(data["profile"]),
-            "Prepare a release with verified CIS Level 1 evidence before GitHub publication")
-    tag = f"zs-{data['profile']}-{data['target']}-{data['version']}"
-    run(["git", "check-ref-format", f"refs/tags/{tag}"])
-    commit = data["source_commit"]
-    files = (data["artifact"]["path"], "release.json", "SHA256SUMS", "SHA256SUMS.asc")
-    expected = {}
-    for name in files:
-        path = regular(directory / name)
-        size = path.stat().st_size
-        require(size < GITHUB_MAX_ASSET, f"GitHub release asset must be smaller than 2 GiB: {name}")
-        expected[name] = (size, digest(path))
-    require(verify_release(directory, args.signer, args.gpg_home) == data, "Release changed during verification")
-
-    require(github_api(f"commits/{commit}")["sha"] == commit, "Signed source commit is absent from GitHub")
-    releases = [item for item in github_list("releases") if item["tag_name"] == tag]
-    require(len(releases) <= 1, "More than one GitHub release uses this tag")
-    tag_exists = github_tag(tag, commit)
-    if not releases:
-        require(not args.publish_draft, "Stage and verify a complete draft before publishing")
-        require(not tag_exists, "A GitHub tag already exists for this version")
-        release = github_api("releases", "-X", "POST", "-f", f"tag_name={tag}",
-                             "-f", f"target_commitish={commit}", "-f", f"name={tag}",
-                             "-f", "body=Verify the signed SHA256SUMS before importing the image.",
-                             "-F", "draft=true", "-f", "make_latest=false")
-    else:
-        release = releases[0]
-    require(release["tag_name"] == tag and release["target_commitish"] == commit,
-            "Existing GitHub release conflicts with the signed draft")
-    release_id = release["id"]
-    require(type(release_id) is int and release_id > 0, "Invalid GitHub release identity")
-    if release["draft"] is False:
-        require(args.publish_draft, "This GitHub release is already public")
-        require(release.get("immutable") is True, "Existing GitHub release is mutable")
-        github_tag(tag, commit, published=True)
-        github_release_assets(release_id, expected, complete=True)
-        print(f"[OK] Verified existing public release https://github.com/{GITHUB_REPOSITORY}/releases/tag/{tag}")
-        return
-    require(release["draft"] is True, "Unexpected GitHub draft state")
-
-    if not args.publish_draft:
-        actual = github_release_assets(release_id, expected)
-        for name in files:
-            if name in actual:
-                continue
-            path = regular(directory / name)
-            require((path.stat().st_size, digest(path)) == expected[name], "Release changed before upload")
-            run(["gh", "release", "upload", tag, path, "--repo", f"github.com/{GITHUB_REPOSITORY}"])
-        github_release_assets(release_id, expected, complete=True)
-        print(f"[OK] Verified draft release {tag}")
-        return
-
-    try:
-        settings = github_api("immutable-releases")
-    except subprocess.CalledProcessError as error:
-        raise ValueError("Cannot verify GitHub immutable releases. Check the repository setting and admin read access.") from error
-    require(settings.get("enabled") is True, "Enable GitHub immutable releases before publishing")
-    github_tag(tag, commit)
-    github_release_assets(release_id, expected, complete=True)
-    published = github_api(f"releases/{release_id}", "-X", "PATCH", "-F", "draft=false", "-f", "make_latest=false")
-    require(published["id"] == release_id and published["tag_name"] == tag and published["draft"] is False and
-            published.get("immutable") is True, "GitHub did not confirm immutable publication")
-    github_tag(tag, commit, published=True)
-    github_release_assets(release_id, expected, complete=True)
-    print(f"[OK] Published https://github.com/{GITHUB_REPOSITORY}/releases/tag/{tag}")
+    raise ValueError(
+        "Legacy GPG GitHub publication is retired. New public releases use "
+        "stage-keyless, sign-keyless-github, and publish-keyless"
+    )
 
 
 def keyless_tag(data):
@@ -847,8 +1040,8 @@ def stage_keyless(args):
     )
     data, _ = verify_keyless_unsigned(directory)
     require(
-        data.get("cis_level_1") == cis_benchmark(data["profile"]),
-        "Prepare a release with verified CIS Level 1 evidence before GitHub publication",
+        data.get("hardening_baseline") == hardening_baseline(),
+        "Prepare a release with verified ZSoftly baseline evidence before GitHub publication",
     )
     tag = keyless_tag(data)
     run(["git", "check-ref-format", f"refs/tags/{tag}"])
@@ -1196,6 +1389,10 @@ def publish_keyless(args):
     )
     directory = Path(args.directory).resolve()
     data, _ = verify_keyless_release(directory)
+    require(
+        data.get("hardening_baseline") == hardening_baseline(),
+        "Historical CIS keyless bundles are verification-only and cannot be published",
+    )
     tag = keyless_tag(data)
     _, expected = keyless_assets(directory, data, signed=True)
     releases = [item for item in github_list("releases") if item["tag_name"] == tag]
@@ -1243,7 +1440,9 @@ def main():
     inspect = commands.add_parser("inspect", help="Offline artifact structure checks; not live acceptance")
     inspect.add_argument("candidate")
     check = commands.add_parser("check", help="Verify signed approval and bound acceptance evidence")
-    prep = commands.add_parser("prepare", help="Check acceptance, copy artifact, checksum and sign")
+    prep = commands.add_parser(
+        "prepare", help="Retired legacy GPG release preparation (verification only)"
+    )
     keyless_prep = commands.add_parser(
         "prepare-keyless", help="Prepare an approved unsigned keyless release bundle"
     )
@@ -1264,8 +1463,12 @@ def main():
     verify_keyless_command = commands.add_parser(
         "verify-keyless", help="Verify a keyless release bundle before import"
     )
-    pub = commands.add_parser("publish", help="Conditionally publish a signed version; never modify platform templates")
-    github = commands.add_parser("publish-github", help="Stage or publish a signed GitHub release")
+    pub = commands.add_parser(
+        "publish", help="Retired legacy GPG object-storage publication"
+    )
+    github = commands.add_parser(
+        "publish-github", help="Retired legacy GPG GitHub publication"
+    )
     github.add_argument("--publish-draft", action="store_true", help="Publish a previously staged and verified draft")
     for cmd in (verify, pub, github):
         cmd.add_argument("directory")
