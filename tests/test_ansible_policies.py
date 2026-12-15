@@ -258,8 +258,31 @@ class ImagePolicyTests(unittest.TestCase):
         self.assertIn('Acquire::Check-Date "true";', apt)
         modules = task('image_harden', 'Disable unused filesystem modules in the file the Ubuntu benchmark reads')
         self.assertEqual(modules['when'], "golden_target != 'proxmox-lxc'")
-        self.assertIn('install cramfs /bin/true', modules['ansible.builtin.copy']['content'])
-        names = [item['name'] for item in tasks('image_harden')]
+        self.assertIn(
+            "install cramfs /bin/false", modules["ansible.builtin.copy"]["content"]
+        )
+        self.assertNotIn("install iso9660", modules["ansible.builtin.copy"]["content"])
+        self.assertNotIn("install vfat", modules["ansible.builtin.copy"]["content"])
+        vm_modules = task(
+            "image_harden", "Disable unneeded filesystem modules in VM guests only"
+        )
+        self.assertIn(
+            "install usb-storage /bin/false",
+            vm_modules["ansible.builtin.copy"]["content"],
+        )
+        self.assertIn(
+            "install udf /bin/false", vm_modules["ansible.builtin.copy"]["content"]
+        )
+        self.assertNotIn(
+            "install iso9660", vm_modules["ansible.builtin.copy"]["content"]
+        )
+        self.assertNotIn("install vfat", vm_modules["ansible.builtin.copy"]["content"])
+        for module in ("dccp", "sctp", "rds", "tipc"):
+            self.assertIn(
+                f"install {module} /bin/false",
+                vm_modules["ansible.builtin.copy"]["content"],
+            )
+        names = [item["name"] for item in tasks("image_harden")]
         self.assertNotIn('Enable AppArmor on the VM kernel command line', names)
         hook = ROOT / 'builders/diskimage-builder/elements/zs-configure/finalise.d/99-zs-grub'
         with tempfile.TemporaryDirectory() as directory:
