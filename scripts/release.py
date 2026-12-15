@@ -7,12 +7,13 @@ import datetime
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parents[1]
@@ -31,6 +32,13 @@ TARGET_CHECKS = {
 MAX_OBJECT = 5_000_000_000
 GITHUB_REPOSITORY = "zsoftly/zs-golden-images"
 GITHUB_MAX_ASSET = 2 * 1024**3
+SIGSTORE_ISSUER = "https://token.actions.githubusercontent.com"
+SIGSTORE_IDENTITY = (
+    "https://github.com/zsoftly/zs-golden-images/.github/workflows/"
+    "sign-golden-image.yml@refs/heads/main"
+)
+SIGSTORE_BUNDLE = "SHA256SUMS.sigstore.json"
+KEYLESS_METADATA = ("release.json", "sbom.cdx.json", "provenance.json")
 
 
 def require(condition, message):
@@ -160,12 +168,17 @@ MATERIAL_VENDOR_SEVERITY = {"critical", "high"}
 
 
 def verify_vulnerability_scan(scan, checks, reports):
-    require(isinstance(scan.get("tool"), str) and scan["tool"] and
-            isinstance(scan.get("version"), str) and scan["version"] and
-            bool(re.fullmatch(r"[0-9a-f]{64}", scan.get("database_sha256", ""))) and
-            scan.get("report_sha256") in checks["vulnerability_scan"]["evidence"] and
-            scan.get("sbom_sha256") in checks["vulnerability_scan"]["evidence"],
-            "Missing scanner identity, database hash, full report, or SBOM")
+    require(
+        isinstance(scan.get("tool"), str)
+        and scan["tool"]
+        and isinstance(scan.get("version"), str)
+        and scan["version"]
+        and bool(re.fullmatch(r"[0-9a-f]{64}", scan.get("database_sha256", "")))
+        and scan.get("report_sha256") in checks["vulnerability_scan"]["evidence"]
+        and scan.get("sbom_sha256") in checks["vulnerability_scan"]["evidence"]
+        and bool(re.fullmatch(r"[0-9a-f]{64}", scan.get("public_sbom_sha256", ""))),
+        "Missing scanner identity, database hash, full report, or SBOM",
+    )
     database_date = datetime.date.fromisoformat(scan.get("database_updated", ""))
     age = (datetime.datetime.now(datetime.timezone.utc).date() - database_date).days
     require(0 <= age <= 7, "Scanner database must be no older than seven days")
@@ -269,6 +282,10 @@ def approval(candidate_path, approval_path, signature, reviewer, home):
             "Approval is for another candidate manifest")
     require(accepted.get("artifact_sha256") == digest(artifact),
             "Approval is for another artifact")
+    require(
+        type(accepted.get("build_run_id")) is int and accepted["build_run_id"] > 0,
+        "Approval must bind a positive candidate build run ID",
+    )
     expires = datetime.date.fromisoformat(accepted.get("expires", ""))
     require(expires >= datetime.datetime.now(datetime.timezone.utc).date(), "Approval expired")
     evidence = accepted.get("evidence", [])
@@ -320,6 +337,226 @@ def new_directory(path):
     return path
 
 
+def checksum_entries(directory, names):
+    entries = {}
+    for line in regular(Path(directory) / "SHA256SUMS").read_text().splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)", line)
+        require(match is not None and match[2] not in entries, "Invalid checksum entry")
+        require(match[2] in names, "Unexpected release checksum member")
+        require(
+            digest(regular(Path(directory) / match[2])) == match[1],
+            "Release checksum mismatch",
+        )
+        entries[match[2]] = match[1]
+    require(set(entries) == set(names), "Release checksum members are incomplete")
+    return entries
+
+
+def public_sbom_data(source):
+    source = load(source)
+    require(
+        isinstance(source, dict)
+        and source.get("bomFormat") == "CycloneDX"
+        and isinstance(source.get("specVersion"), str),
+        "Source SBOM must be a CycloneDX JSON document",
+    )
+    source_components = source.get("components")
+    require(
+        isinstance(source_components, list) and source_components,
+        "Source SBOM must contain a nonempty package inventory",
+    )
+    components = []
+    for component in source_components:
+        require(isinstance(component, dict), "Source SBOM has an invalid component")
+        public = {
+            key: component[key]
+            for key in ("type", "name", "version", "purl")
+            if key in component
+        }
+        require(
+            all(isinstance(value, str) and value.strip() for value in public.values())
+            and {"type", "name", "version"} <= set(public),
+            "Source SBOM component lacks public package identity",
+        )
+        components.append(public)
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": source["specVersion"],
+        "version": 1,
+        "components": sorted(
+            components,
+            key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")),
+        ),
+    }
+
+
+def write_public_sbom(source, output, expected=None):
+    output = Path(output)
+    require(
+        output.is_absolute()
+        and not output.exists()
+        and not output.is_symlink()
+        and output.parent.is_dir(),
+        "Public SBOM output must be a new absolute file",
+    )
+    document = json.dumps(public_sbom_data(source), sort_keys=True, indent=2) + "\n"
+    actual = hashlib.sha256(document.encode("utf-8")).hexdigest()
+    require(
+        expected is None or actual == expected,
+        "Public SBOM checksum does not match the signed approval",
+    )
+    with output.open("x", encoding="utf-8", newline="\n") as stream:
+        stream.write(document)
+    return output, actual
+
+
+def public_sbom(accepted, approval_path, output):
+    scan = accepted["vulnerability_scan"]
+    source_hash = scan["sbom_sha256"]
+    matches = [
+        item for item in accepted["evidence"] if item.get("sha256") == source_hash
+    ]
+    require(len(matches) == 1, "Approved source SBOM is missing or ambiguous")
+    source = regular(Path(approval_path).parent / matches[0]["path"])
+    return write_public_sbom(source, output, scan["public_sbom_sha256"])
+
+
+def public_test_summary():
+    return {
+        "acceptance": "passed",
+        "cis_level_1": "passed",
+        "platform_tests": "passed",
+        "vulnerability_scan": "passed",
+    }
+
+
+def keyless_metadata(directory):
+    directory = Path(directory)
+    data, artifact = candidate(directory / "release.json")
+    allowed_metadata = {
+        "schema_version",
+        "profile",
+        "target",
+        "version",
+        "source_commit",
+        "artifact",
+        "cis_level_1",
+        "candidate_sha256",
+        "approval_sha256",
+        "signing",
+        "test_summary",
+    }
+    require(
+        set(data) == allowed_metadata
+        and set(data["artifact"]) == {"path", "sha256"}
+        and data["cis_level_1"] == cis_benchmark(data["profile"])
+        and data["signing"]
+        == {
+            "format": "sigstore-keyless",
+            "issuer": SIGSTORE_ISSUER,
+            "certificate_identity": SIGSTORE_IDENTITY,
+        }
+        and all(
+            re.fullmatch(r"[0-9a-f]{64}", data[key])
+            for key in ("candidate_sha256", "approval_sha256")
+        ),
+        "Invalid public release metadata",
+    )
+    require(
+        artifact.parent.resolve() == directory.resolve()
+        and data["artifact"]["path"] == artifact.name,
+        "Artifact must be inside release directory",
+    )
+    sbom = load(directory / "sbom.cdx.json")
+    require(
+        sbom == public_sbom_data(directory / "sbom.cdx.json"),
+        "Release SBOM is not the public CycloneDX projection",
+    )
+    require(
+        data.get("test_summary") == public_test_summary(),
+        "Release test summary is missing or contains private details",
+    )
+    provenance = load(directory / "provenance.json")
+    allowed = {
+        "schema_version",
+        "repository",
+        "profile",
+        "target",
+        "version",
+        "source_commit",
+        "artifact_sha256",
+        "candidate_sha256",
+        "approval_sha256",
+        "sbom_sha256",
+        "build_run_id",
+        "build_run_url",
+    }
+    require(
+        set(provenance) == allowed
+        and provenance["schema_version"] == 1
+        and provenance["repository"] == GITHUB_REPOSITORY,
+        "Invalid public provenance",
+    )
+    for key in ("profile", "target", "version", "source_commit"):
+        require(
+            provenance[key] == data[key], "Provenance does not match release metadata"
+        )
+    require(
+        provenance["artifact_sha256"] == data["artifact"]["sha256"]
+        and provenance["candidate_sha256"] == data.get("candidate_sha256")
+        and provenance["approval_sha256"] == data.get("approval_sha256")
+        and provenance["sbom_sha256"] == digest(directory / "sbom.cdx.json"),
+        "Provenance hashes do not match release",
+    )
+    require(
+        type(provenance["build_run_id"]) is int
+        and provenance["build_run_id"] > 0
+        and provenance["build_run_url"]
+        == f"https://github.com/{GITHUB_REPOSITORY}/actions/runs/{provenance['build_run_id']}",
+        "Invalid public build run provenance",
+    )
+    return data, artifact, provenance
+
+
+def verify_keyless_contents(directory, *, signed=False):
+    directory = Path(directory)
+    data, artifact, provenance = keyless_metadata(directory)
+    expected = {artifact.name, *KEYLESS_METADATA}
+    checksum_entries(directory, expected)
+    expected.add("SHA256SUMS")
+    if signed:
+        expected.add(SIGSTORE_BUNDLE)
+    require(
+        {path.name for path in directory.iterdir()} == expected,
+        "Keyless release directory contains unexpected files",
+    )
+    return data, provenance
+
+
+def verify_keyless_unsigned(directory):
+    return verify_keyless_contents(directory)
+
+
+def verify_keyless_release(directory):
+    data, provenance = verify_keyless_contents(directory, signed=True)
+    directory = Path(directory)
+    bundle = regular(directory / SIGSTORE_BUNDLE)
+    run(
+        [
+            "cosign",
+            "verify-blob",
+            directory / "SHA256SUMS",
+            "--bundle",
+            bundle,
+            "--certificate-identity",
+            SIGSTORE_IDENTITY,
+            "--certificate-oidc-issuer",
+            SIGSTORE_ISSUER,
+        ]
+    )
+    return data, provenance
+
+
 def prepare(args):
     data, artifact, accepted = approval(args.candidate, args.approval, args.approval_signature,
                                         args.reviewer, args.gpg_home)
@@ -341,6 +578,65 @@ def prepare(args):
          "--armor", "--output", output / "SHA256SUMS.asc", "--detach-sign", output / "SHA256SUMS"])
     verify_release(output, args.signer, args.gpg_home)
     print(f"[OK] Signed release prepared at {output}; nothing published")
+
+
+def prepare_keyless(args):
+    data, artifact, accepted = approval(
+        args.candidate,
+        args.approval,
+        args.approval_signature,
+        args.reviewer,
+        args.gpg_home,
+    )
+    output = new_directory(args.output)
+    name = f"zs-{data['profile']}-{data['target']}-{data['version']}{TARGETS[data['target']]}"
+    shutil.copyfile(artifact, output / name)
+    require(
+        digest(output / name) == data["artifact"]["sha256"],
+        "Artifact changed while copying",
+    )
+    _, public_sbom_sha256 = public_sbom(
+        accepted, args.approval, output / "sbom.cdx.json"
+    )
+    metadata = {
+        key: data[key]
+        for key in ("schema_version", "profile", "target", "version", "source_commit")
+    }
+    metadata.update(
+        artifact={"path": name, "sha256": digest(output / name)},
+        cis_level_1=cis_benchmark(data["profile"]),
+        candidate_sha256=digest(args.candidate),
+        approval_sha256=digest(args.approval),
+        test_summary=public_test_summary(),
+        signing={
+            "format": "sigstore-keyless",
+            "issuer": SIGSTORE_ISSUER,
+            "certificate_identity": SIGSTORE_IDENTITY,
+        },
+    )
+    (output / "release.json").write_text(
+        json.dumps(metadata, sort_keys=True, indent=2) + "\n"
+    )
+    provenance = {
+        "schema_version": 1,
+        "repository": GITHUB_REPOSITORY,
+        **{key: data[key] for key in ("profile", "target", "version", "source_commit")},
+        "artifact_sha256": metadata["artifact"]["sha256"],
+        "candidate_sha256": metadata["candidate_sha256"],
+        "approval_sha256": metadata["approval_sha256"],
+        "sbom_sha256": public_sbom_sha256,
+        "build_run_id": accepted["build_run_id"],
+        "build_run_url": f"https://github.com/{GITHUB_REPOSITORY}/actions/runs/{accepted['build_run_id']}",
+    }
+    (output / "provenance.json").write_text(
+        json.dumps(provenance, sort_keys=True, indent=2) + "\n"
+    )
+    files = sorted([name, *KEYLESS_METADATA])
+    (output / "SHA256SUMS").write_text(
+        "".join(f"{digest(output / file)}  {file}\n" for file in files)
+    )
+    verify_keyless_unsigned(output)
+    print(f"[OK] Keyless release prepared at {output}; nothing published")
 
 
 def verify_release(directory, signer, home):
@@ -520,6 +816,426 @@ def publish_github(args):
     print(f"[OK] Published https://github.com/{GITHUB_REPOSITORY}/releases/tag/{tag}")
 
 
+def keyless_tag(data):
+    return f"zs-{data['profile']}-{data['target']}-{data['version']}"
+
+
+def keyless_assets(directory, data, signed=False):
+    files = (data["artifact"]["path"], *KEYLESS_METADATA, "SHA256SUMS")
+    if signed:
+        files += (SIGSTORE_BUNDLE,)
+    expected = {}
+    for name in files:
+        path = regular(Path(directory) / name)
+        require(
+            path.stat().st_size < GITHUB_MAX_ASSET,
+            f"GitHub release asset must be smaller than 2 GiB: {name}",
+        )
+        expected[name] = (path.stat().st_size, digest(path))
+    return files, expected
+
+
+def stage_keyless(args):
+    require(
+        os.environ.get("GOLDEN_APPLY") == "publish",
+        "Set GOLDEN_APPLY=publish only after release approval",
+    )
+    directory = Path(args.directory).resolve()
+    require(
+        "#" not in str(directory),
+        "GitHub release directory must not contain a label separator (#)",
+    )
+    data, _ = verify_keyless_unsigned(directory)
+    require(
+        data.get("cis_level_1") == cis_benchmark(data["profile"]),
+        "Prepare a release with verified CIS Level 1 evidence before GitHub publication",
+    )
+    tag = keyless_tag(data)
+    run(["git", "check-ref-format", f"refs/tags/{tag}"])
+    files, expected = keyless_assets(directory, data)
+    commit = data["source_commit"]
+    require(
+        github_api(f"commits/{commit}")["sha"] == commit,
+        "Approved source commit is absent from GitHub",
+    )
+    releases = [item for item in github_list("releases") if item["tag_name"] == tag]
+    require(len(releases) <= 1, "More than one GitHub release uses this tag")
+    require(not github_tag(tag, commit), "A GitHub tag already exists for this version")
+    if not releases:
+        release = github_api(
+            "releases",
+            "-X",
+            "POST",
+            "-f",
+            f"tag_name={tag}",
+            "-f",
+            f"target_commitish={commit}",
+            "-f",
+            f"name={tag}",
+            "-f",
+            "body=Verify the signed SHA256SUMS before importing the image.",
+            "-F",
+            "draft=true",
+            "-f",
+            "make_latest=false",
+        )
+    else:
+        release = releases[0]
+    require(
+        release["draft"] is True and release["target_commitish"] == commit,
+        "Existing GitHub release conflicts with the approved draft",
+    )
+    actual = github_release_assets(release["id"], expected)
+    for name in files:
+        if name not in actual:
+            path = regular(directory / name)
+            run(
+                [
+                    "gh",
+                    "release",
+                    "upload",
+                    tag,
+                    path,
+                    "--repo",
+                    f"github.com/{GITHUB_REPOSITORY}",
+                ]
+            )
+    github_release_assets(release["id"], expected, complete=True)
+    print(f"[OK] Verified keyless draft release {tag}")
+
+
+def github_workflow_context():
+    require(
+        os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_REPOSITORY") == GITHUB_REPOSITORY
+        and os.environ.get("GITHUB_REF") == "refs/heads/main"
+        and os.environ.get("GITHUB_WORKFLOW_REF")
+        == "zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main"
+        and os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+        and os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+        "Keyless signing is restricted to the protected main GitHub Actions workflow",
+    )
+
+
+def candidate_run(provenance, commit):
+    run_endpoint = f"actions/runs/{provenance['build_run_id']}"
+    run_data = github_api(run_endpoint)
+    path, _, workflow_ref = run_data.get("path", "").partition("@")
+    require(
+        run_data.get("conclusion") == "success"
+        and run_data.get("head_sha") == commit
+        and run_data.get("event") == "workflow_dispatch"
+        and run_data.get("head_branch") == "main"
+        and (run_data.get("head_repository") or {}).get("full_name")
+        == GITHUB_REPOSITORY
+        and path == ".github/workflows/build-candidate.yml"
+        and workflow_ref in ("", "refs/heads/main"),
+        "Linked candidate build run is not a successful build of the approved source commit",
+    )
+    jobs = github_api(f"{run_endpoint}/jobs?per_page=100")
+    required = {"Preflight", "Build", "Inspect", "Smoke", "Candidate outcome"}
+    require(
+        jobs.get("total_count") == len(required)
+        and {job["name"] for job in jobs["jobs"] if job.get("conclusion") == "success"}
+        == required,
+        "Linked candidate run did not pass every required stage",
+    )
+
+
+def verify_build_ancestry(build_commit, signing_commit):
+    require(
+        bool(re.fullmatch(r"[0-9a-f]{40}", signing_commit)),
+        "Signing workflow must run from an exact commit",
+    )
+    if build_commit == signing_commit:
+        return
+    comparison = github_api(f"compare/{build_commit}...{signing_commit}")
+    require(
+        comparison.get("status") == "ahead"
+        and comparison.get("merge_base_commit", {}).get("sha") == build_commit,
+        "Approved image source must be an ancestor of the protected signing commit",
+    )
+
+
+def verify_environment_approval(manifest_sha256):
+    environment_name = "golden-image-release"
+    environment_endpoint = f"environments/{environment_name}"
+    environment = github_api(environment_endpoint)
+    policies = github_api(f"{environment_endpoint}/deployment-branch-policies")
+    require(
+        (environment.get("deployment_branch_policy") or {}).get(
+            "custom_branch_policies"
+        )
+        is True
+        and policies.get("total_count") == 1
+        and policies["branch_policies"][0]["name"] == "main"
+        and policies["branch_policies"][0].get("type", "branch") == "branch",
+        "Signing environment must allow only the main branch",
+    )
+    reviewer_rules = [
+        rule
+        for rule in environment.get("protection_rules", [])
+        if rule.get("type") == "required_reviewers"
+    ]
+    require(
+        len(reviewer_rules) == 1
+        and reviewer_rules[0].get("prevent_self_review") is True,
+        "Signing environment must require reviewers and prevent self-approval",
+    )
+    reviewer_ids = {
+        item["reviewer"]["id"]
+        for item in reviewer_rules[0]["reviewers"]
+        if item["type"] == "User"
+    }
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    actor_id = os.environ.get("GITHUB_ACTOR_ID", "")
+    require(
+        run_id.isdecimal() and actor_id.isdecimal(),
+        "Missing GitHub run or dispatcher identity",
+    )
+    approvals = github_api(f"actions/runs/{run_id}/approvals")
+    require(
+        any(
+            approval.get("state") == "approved"
+            and approval.get("comment", "").strip()
+            == f"manifest-sha256:{manifest_sha256}"
+            and approval.get("user", {}).get("id") in reviewer_ids - {int(actor_id)}
+            and any(
+                item["id"] == environment["id"]
+                for item in approval.get("environments", [])
+            )
+            for approval in approvals
+        ),
+        "A separate configured reviewer must approve the exact manifest SHA-256",
+    )
+
+
+def download_keyless_draft(tag, release_id, directory):
+    assets = github_list(f"releases/{release_id}/assets")
+    names = {item["name"] for item in assets}
+    known = {"release.json", "sbom.cdx.json", "provenance.json", "SHA256SUMS"}
+    require(
+        known <= names and SIGSTORE_BUNDLE not in names,
+        "Draft is missing unsigned keyless assets",
+    )
+    for name in sorted(known):
+        run(
+            [
+                "gh",
+                "release",
+                "download",
+                tag,
+                "--pattern",
+                name,
+                "--dir",
+                directory,
+                "--repo",
+                f"github.com/{GITHUB_REPOSITORY}",
+            ]
+        )
+    metadata = load(Path(directory) / "release.json")
+    item = metadata.get("artifact") if isinstance(metadata, dict) else None
+    artifact = item.get("path") if isinstance(item, dict) else None
+    require(
+        isinstance(artifact, str)
+        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", artifact),
+        "Invalid draft artifact name",
+    )
+    require(
+        names == known | {artifact}, "Draft contains unexpected GitHub release assets"
+    )
+    run(
+        [
+            "gh",
+            "release",
+            "download",
+            tag,
+            "--pattern",
+            artifact,
+            "--dir",
+            directory,
+            "--repo",
+            f"github.com/{GITHUB_REPOSITORY}",
+        ]
+    )
+    return verify_keyless_unsigned(directory)
+
+
+def sign_keyless_github(args):
+    github_workflow_context()
+    require(
+        bool(
+            re.fullmatch(
+                r"zs-(?:debian-13|ubuntu-26\.04)-(?:cloudstack-kvm|proxmox-kvm|proxmox-lxc)-[0-9]{8}(?:-[a-z0-9][a-z0-9.-]{0,31})?",
+                args.tag,
+            )
+        ),
+        "Invalid release tag",
+    )
+    require(
+        bool(re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256)),
+        "Invalid manifest SHA256",
+    )
+    releases = [
+        item for item in github_list("releases") if item["tag_name"] == args.tag
+    ]
+    require(len(releases) == 1, "Expected exactly one staged GitHub release")
+    release = releases[0]
+    require(
+        release.get("draft") is True and type(release.get("id")) is int,
+        "Release must be an existing draft",
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        data, provenance = download_keyless_draft(args.tag, release["id"], directory)
+        require(
+            keyless_tag(data) == args.tag, "Draft tag does not match release metadata"
+        )
+        require(
+            release.get("target_commitish") == data["source_commit"],
+            "Draft target does not match approved source commit",
+        )
+        verify_build_ancestry(data["source_commit"], os.environ.get("GITHUB_SHA", ""))
+        require(
+            digest(directory / "SHA256SUMS") == args.manifest_sha256,
+            "Requested manifest SHA256 does not match staged draft",
+        )
+        candidate_run(provenance, data["source_commit"])
+        verify_environment_approval(args.manifest_sha256)
+        _, expected = keyless_assets(directory, data)
+        github_release_assets(release["id"], expected, complete=True)
+        bundle = directory / SIGSTORE_BUNDLE
+        run(
+            [
+                "cosign",
+                "sign-blob",
+                directory / "SHA256SUMS",
+                "--bundle",
+                bundle,
+                "--yes",
+            ]
+        )
+        run(
+            [
+                "cosign",
+                "verify-blob",
+                directory / "SHA256SUMS",
+                "--bundle",
+                bundle,
+                "--certificate-identity",
+                SIGSTORE_IDENTITY,
+                "--certificate-oidc-issuer",
+                SIGSTORE_ISSUER,
+            ]
+        )
+        run(
+            [
+                "gh",
+                "release",
+                "upload",
+                args.tag,
+                bundle,
+                "--repo",
+                f"github.com/{GITHUB_REPOSITORY}",
+            ]
+        )
+        _, expected = keyless_assets(directory, data, signed=True)
+        github_release_assets(release["id"], expected, complete=True)
+    print(f"[OK] Keyless manifest signature uploaded for {args.tag}")
+
+
+def inspect_keyless_github(args):
+    require(
+        bool(
+            re.fullmatch(
+                r"zs-(?:debian-13|ubuntu-26\.04)-(?:cloudstack-kvm|proxmox-kvm|proxmox-lxc)-[0-9]{8}(?:-[a-z0-9][a-z0-9.-]{0,31})?",
+                args.tag,
+            )
+        ),
+        "Invalid release tag",
+    )
+    require(
+        bool(re.fullmatch(r"[0-9a-f]{64}", args.manifest_sha256)),
+        "Invalid manifest SHA256",
+    )
+    releases = [
+        item for item in github_list("releases") if item["tag_name"] == args.tag
+    ]
+    require(len(releases) == 1, "Expected exactly one staged GitHub release")
+    release = releases[0]
+    require(
+        release.get("draft") is True and type(release.get("id")) is int,
+        "Release must be an existing draft",
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        data, provenance = download_keyless_draft(args.tag, release["id"], directory)
+        require(
+            keyless_tag(data) == args.tag, "Draft tag does not match release metadata"
+        )
+        require(
+            release.get("target_commitish") == data["source_commit"],
+            "Draft target does not match approved source commit",
+        )
+        verify_build_ancestry(data["source_commit"], os.environ.get("GITHUB_SHA", ""))
+        require(
+            digest(directory / "SHA256SUMS") == args.manifest_sha256,
+            "Requested manifest SHA256 does not match staged draft",
+        )
+        candidate_run(provenance, data["source_commit"])
+        _, expected = keyless_assets(directory, data)
+        github_release_assets(release["id"], expected, complete=True)
+    print(f"- Artifact SHA256: `{data['artifact']['sha256']}`")
+    print(f"- Manifest SHA256: `{args.manifest_sha256}`")
+
+
+def publish_keyless(args):
+    require(
+        os.environ.get("GOLDEN_APPLY") == "publish",
+        "Set GOLDEN_APPLY=publish only after release approval",
+    )
+    directory = Path(args.directory).resolve()
+    data, _ = verify_keyless_release(directory)
+    tag = keyless_tag(data)
+    _, expected = keyless_assets(directory, data, signed=True)
+    releases = [item for item in github_list("releases") if item["tag_name"] == tag]
+    require(
+        len(releases) == 1
+        and releases[0].get("draft") is True
+        and releases[0].get("target_commitish") == data["source_commit"],
+        "Expected matching staged keyless draft",
+    )
+    try:
+        settings = github_api("immutable-releases")
+    except subprocess.CalledProcessError as error:
+        raise ValueError(
+            "Cannot verify GitHub immutable releases. Check the repository setting and admin read access."
+        ) from error
+    require(
+        settings.get("enabled") is True,
+        "Enable GitHub immutable releases before publishing",
+    )
+    github_tag(tag, data["source_commit"])
+    release = releases[0]
+    github_release_assets(release["id"], expected, complete=True)
+    published = github_api(
+        f"releases/{release['id']}",
+        "-X",
+        "PATCH",
+        "-F",
+        "draft=false",
+        "-f",
+        "make_latest=false",
+    )
+    require(
+        published.get("draft") is False and published.get("immutable") is True,
+        "GitHub did not confirm immutable publication",
+    )
+    github_tag(tag, data["source_commit"], published=True)
+    github_release_assets(release["id"], expected, complete=True)
+    print(f"[OK] Published https://github.com/{GITHUB_REPOSITORY}/releases/tag/{tag}")
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -528,23 +1244,52 @@ def main():
     inspect.add_argument("candidate")
     check = commands.add_parser("check", help="Verify signed approval and bound acceptance evidence")
     prep = commands.add_parser("prepare", help="Check acceptance, copy artifact, checksum and sign")
-    for cmd in (check, prep):
+    keyless_prep = commands.add_parser(
+        "prepare-keyless", help="Prepare an approved unsigned keyless release bundle"
+    )
+    for cmd in (check, prep, keyless_prep):
         cmd.add_argument("candidate")
         cmd.add_argument("approval")
         cmd.add_argument("approval_signature")
         cmd.add_argument("--reviewer", required=True)
     prep.add_argument("output")
+    keyless_prep.add_argument("output")
+    project_sbom = commands.add_parser(
+        "project-sbom", help="Create a deterministic public CycloneDX SBOM"
+    )
+    project_sbom.add_argument("source")
+    project_sbom.add_argument("output")
+    project_sbom.add_argument("--expected-sha256")
     verify = commands.add_parser("verify", help="Verify a release before import, including rollback versions")
+    verify_keyless_command = commands.add_parser(
+        "verify-keyless", help="Verify a keyless release bundle before import"
+    )
     pub = commands.add_parser("publish", help="Conditionally publish a signed version; never modify platform templates")
     github = commands.add_parser("publish-github", help="Stage or publish a signed GitHub release")
     github.add_argument("--publish-draft", action="store_true", help="Publish a previously staged and verified draft")
     for cmd in (verify, pub, github):
         cmd.add_argument("directory")
+    verify_keyless_command.add_argument("directory")
     pub.add_argument("destination")
     for cmd in (prep, verify, pub, github):
         cmd.add_argument("--signer", required=True)
-    for cmd in (check, prep, verify, pub, github):
+    for cmd in (check, prep, keyless_prep, verify, pub, github):
         cmd.add_argument("--gpg-home", required=True)
+    stage = commands.add_parser(
+        "stage-keyless",
+        help="Create or verify an immutable-intended keyless GitHub draft",
+    )
+    stage.add_argument("directory")
+    publish_keyless_command = commands.add_parser(
+        "publish-keyless", help="Publish a verified keyless GitHub draft"
+    )
+    publish_keyless_command.add_argument("directory")
+    for command in ("inspect-keyless-github", "sign-keyless-github"):
+        keyless = commands.add_parser(
+            command, help="Inspect or sign one staged keyless release manifest"
+        )
+        keyless.add_argument("tag")
+        keyless.add_argument("manifest_sha256")
     args = parser.parse_args()
     if args.command == "inspect":
         data, artifact = candidate(args.candidate)
@@ -555,11 +1300,29 @@ def main():
         print("[OK] Signed approval and bound evidence verified")
     elif args.command == "prepare":
         prepare(args)
+    elif args.command == "prepare-keyless":
+        prepare_keyless(args)
+    elif args.command == "project-sbom":
+        _, sbom_sha256 = write_public_sbom(
+            args.source, args.output, args.expected_sha256
+        )
+        print(sbom_sha256)
     elif args.command == "verify":
         verify_release(args.directory, args.signer, args.gpg_home)
         print("[OK] Release signature and checksums verified")
+    elif args.command == "verify-keyless":
+        verify_keyless_release(args.directory)
+        print("[OK] Keyless release signature and checksums verified")
     elif args.command == "publish-github":
         publish_github(args)
+    elif args.command == "stage-keyless":
+        stage_keyless(args)
+    elif args.command == "inspect-keyless-github":
+        inspect_keyless_github(args)
+    elif args.command == "sign-keyless-github":
+        sign_keyless_github(args)
+    elif args.command == "publish-keyless":
+        publish_keyless(args)
     else:
         publish(args)
 

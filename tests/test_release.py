@@ -2,18 +2,18 @@
 
 import argparse
 import copy
-from contextlib import redirect_stdout
 import datetime
 import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("release", Path(__file__).parents[1] / "scripts/release.py")
@@ -51,15 +51,33 @@ class ReleaseTests(unittest.TestCase):
         evidence_hash = release.digest(self.evidence)
         today = datetime.datetime.now(datetime.timezone.utc).date()
         self.accepted = {
-            "schema_version": 1, "candidate_sha256": release.digest(self.candidate),
-            "artifact_sha256": release.digest(self.artifact), "expires": str(today),
-            "evidence": [{"path": "evidence.json", "sha256": evidence_hash}, *self.bound_cis_evidence],
-            "checks": {name: {"status": "passed", "evidence": [evidence_hash]}
-                       for name in release.COMMON_CHECKS | release.TARGET_CHECKS["proxmox-lxc"]},
-            "vulnerability_scan": {"tool": "fixture", "version": "1", "database_sha256": "b" * 64,
-                                   "database_updated": str(today), "report_sha256": evidence_hash,
-                                   "sbom_sha256": evidence_hash, "fixable_critical": 0, "fixable_high": 0,
-                                   "critical": 0, "high": 0, "residual_findings": []},
+            "schema_version": 1,
+            "candidate_sha256": release.digest(self.candidate),
+            "artifact_sha256": release.digest(self.artifact),
+            "expires": str(today),
+            "build_run_id": 123,
+            "evidence": [
+                {"path": "evidence.json", "sha256": evidence_hash},
+                *self.bound_cis_evidence,
+            ],
+            "checks": {
+                name: {"status": "passed", "evidence": [evidence_hash]}
+                for name in release.COMMON_CHECKS | release.TARGET_CHECKS["proxmox-lxc"]
+            },
+            "vulnerability_scan": {
+                "tool": "fixture",
+                "version": "1",
+                "database_sha256": "b" * 64,
+                "database_updated": str(today),
+                "report_sha256": evidence_hash,
+                "sbom_sha256": evidence_hash,
+                "fixable_critical": 0,
+                "fixable_high": 0,
+                "public_sbom_sha256": "c" * 64,
+                "critical": 0,
+                "high": 0,
+                "residual_findings": [],
+            },
         }
         self.approval = self.root / "approval.json"
         self.write(self.approval, self.accepted)
@@ -428,6 +446,218 @@ class ReleaseTests(unittest.TestCase):
         (args.output / "release.json").write_text("tampered")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             release.verify_release(args.output, key, home)
+
+    def test_prepare_keyless_copies_only_approved_cyclonedx_sbom(self):
+        sbom = self.root / "reviewed-sbom.json"
+        self.write(
+            sbom,
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.5",
+                "components": [{"type": "library", "name": "zlib", "version": "1.2.13"}],
+            },
+        )
+        self.accepted["evidence"].append(
+            {"path": sbom.name, "sha256": release.digest(sbom)}
+        )
+        self.accepted["vulnerability_scan"]["sbom_sha256"] = release.digest(sbom)
+        projected = self.root / "public-sbom.json"
+        release.write_public_sbom(sbom, projected)
+        self.accepted["vulnerability_scan"]["public_sbom_sha256"] = release.digest(
+            projected
+        )
+        self.accepted["checks"]["vulnerability_scan"]["evidence"].append(
+            release.digest(sbom)
+        )
+        self.write(self.approval, self.accepted)
+        args = argparse.Namespace(
+            candidate=self.candidate,
+            approval=self.approval,
+            approval_signature=self.signature,
+            reviewer=self.fingerprint,
+            gpg_home=self.root,
+            output=self.root / "keyless",
+        )
+        with patch.object(release, "verify_signature"), redirect_stdout(io.StringIO()):
+            release.prepare_keyless(args)
+        data, provenance = release.verify_keyless_unsigned(args.output)
+        self.assertEqual(data["artifact"]["sha256"], release.digest(self.artifact))
+        self.assertEqual(provenance["build_run_id"], self.accepted["build_run_id"])
+        self.assertEqual(
+            release.digest(args.output / "sbom.cdx.json"), release.digest(projected)
+        )
+        bundle = args.output / release.SIGSTORE_BUNDLE
+        bundle.write_text("{}")
+        with patch.object(release, "run") as cosign:
+            self.assertEqual(
+                release.verify_keyless_release(args.output), (data, provenance)
+            )
+            cosign.assert_called_once_with(
+                [
+                    "cosign",
+                    "verify-blob",
+                    args.output / "SHA256SUMS",
+                    "--bundle",
+                    bundle,
+                    "--certificate-identity",
+                    release.SIGSTORE_IDENTITY,
+                    "--certificate-oidc-issuer",
+                    release.SIGSTORE_ISSUER,
+                ]
+            )
+
+    def test_public_sbom_projection_is_deterministic_and_strips_private_fields(self):
+        source = self.root / "source-sbom.json"
+        self.write(
+            source,
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.5",
+                "serialNumber": "private",
+                "metadata": {
+                    "timestamp": "2026-12-15T00:00:00Z",
+                    "component": {"name": "/build/private"},
+                },
+                "components": [
+                    {
+                        "type": "library",
+                        "name": "zlib",
+                        "version": "1.2.13",
+                        "purl": "pkg:deb/debian/zlib@1.2.13",
+                        "properties": [{"value": "/private"}],
+                    },
+                    {"type": "library", "name": "aide", "version": "0.19"},
+                ],
+            },
+        )
+        first = self.root / "public-one.json"
+        second = self.root / "public-two.json"
+        release.write_public_sbom(source, first)
+        release.write_public_sbom(source, second)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(
+            release.load(first),
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.5",
+                "version": 1,
+                "components": [
+                    {"name": "aide", "type": "library", "version": "0.19"},
+                    {
+                        "name": "zlib",
+                        "purl": "pkg:deb/debian/zlib@1.2.13",
+                        "type": "library",
+                        "version": "1.2.13",
+                    },
+                ],
+            },
+        )
+
+    def test_prepare_keyless_rejects_unapproved_public_sbom_digest(self):
+        sbom = self.root / "reviewed-sbom.json"
+        self.write(
+            sbom,
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.5",
+                "components": [{"type": "library", "name": "zlib", "version": "1.2.13"}],
+            },
+        )
+        self.accepted["evidence"].append(
+            {"path": sbom.name, "sha256": release.digest(sbom)}
+        )
+        self.accepted["vulnerability_scan"].update(
+            sbom_sha256=release.digest(sbom), public_sbom_sha256="d" * 64
+        )
+        self.accepted["checks"]["vulnerability_scan"]["evidence"].append(
+            release.digest(sbom)
+        )
+        self.write(self.approval, self.accepted)
+        args = argparse.Namespace(
+            candidate=self.candidate,
+            approval=self.approval,
+            approval_signature=self.signature,
+            reviewer=self.fingerprint,
+            gpg_home=self.root,
+            output=self.root / "wrong-public-sbom",
+        )
+        with (
+            patch.object(release, "verify_signature"),
+            self.assertRaisesRegex(ValueError, "Public SBOM checksum"),
+        ):
+            release.prepare_keyless(args)
+
+    def test_keyless_bundle_rejects_private_extra_file(self):
+        directory = self.root / "keyless-extra"
+        directory.mkdir()
+        artifact = directory / "image.tar.xz"
+        shutil.copyfile(self.artifact, artifact)
+        release_data = {
+            "schema_version": 1,
+            "profile": "debian-13",
+            "target": "proxmox-lxc",
+            "version": "20261115-1",
+            "source_commit": "a" * 40,
+            "artifact": {"path": artifact.name, "sha256": release.digest(artifact)},
+            "candidate_sha256": "b" * 64,
+            "approval_sha256": "c" * 64,
+            "cis_level_1": release.cis_benchmark("debian-13"),
+            "signing": {
+                "format": "sigstore-keyless",
+                "issuer": release.SIGSTORE_ISSUER,
+                "certificate_identity": release.SIGSTORE_IDENTITY,
+            },
+            "test_summary": release.public_test_summary(),
+        }
+        self.write(directory / "release.json", release_data)
+        self.write(
+            directory / "sbom.cdx.json",
+            {
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.5",
+                "version": 1,
+                "components": [{"type": "library", "name": "zlib", "version": "1.2.13"}],
+            },
+        )
+        self.write(
+            directory / "provenance.json",
+            {
+                "schema_version": 1,
+                "repository": release.GITHUB_REPOSITORY,
+                "profile": "debian-13",
+                "target": "proxmox-lxc",
+                "version": "20261115-1",
+                "source_commit": "a" * 40,
+                "artifact_sha256": release.digest(artifact),
+                "candidate_sha256": "b" * 64,
+                "approval_sha256": "c" * 64,
+                "sbom_sha256": release.digest(directory / "sbom.cdx.json"),
+                "build_run_id": 1,
+                "build_run_url": f"https://github.com/{release.GITHUB_REPOSITORY}/actions/runs/1",
+            },
+        )
+        files = (artifact.name, "release.json", "sbom.cdx.json", "provenance.json")
+        (directory / "SHA256SUMS").write_text(
+            "".join(f"{release.digest(directory / name)}  {name}\n" for name in files)
+        )
+        (directory / "private-audit.json").write_text("private")
+        with self.assertRaisesRegex(ValueError, "unexpected files"):
+            release.verify_keyless_unsigned(directory)
+
+    def test_public_sbom_requires_a_package_inventory(self):
+        source = self.root / "empty-sbom.json"
+        for missing_inventory in ({}, {"components": []}):
+            with self.subTest(missing_inventory=missing_inventory):
+                self.write(
+                    source,
+                    {
+                        "bomFormat": "CycloneDX",
+                        "specVersion": "1.5",
+                        **missing_inventory,
+                    },
+                )
+                with self.assertRaisesRegex(ValueError, "nonempty package inventory"):
+                    release.public_sbom_data(source)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,12 @@ The `controls` object has one entry for each reviewed ID. Each result has `statu
 
 Public release notes may say that an image was assessed against a named CIS benchmark. They must not say that the image is CIS certified, CIS compliant, or free of vulnerabilities. The Center for Internet Security licenses the benchmark text. This repository does not redistribute that text.
 
+## Independent Security acceptance
+
+ZSoftly Security assigns the independent reviewer for every candidate. The reviewer must not have implemented the candidate. Before signing acceptance, the reviewer verifies the exact artifact SHA-256, source commit, full CIS coverage report, vulnerability report, SBOM, platform-test evidence, and native smoke evidence. The signed acceptance binds those inputs to the candidate digest and expiration date.
+
+Keep the acceptance record, raw reports, reviewer identity, and review comments in the private Security record for the image. Public releases contain sanitized metadata only. A GitHub workflow log, pull request approval, build completion, or a checksum alone is not independent acceptance.
+
 ## Vulnerability evidence
 
 CIS Level 1 does not require a vulnerability-free image. The vulnerability gate is separate.
@@ -26,7 +32,7 @@ CIS Level 1 does not require a vulnerability-free image. The vulnerability gate 
 6. Put every remaining finding in `residual_findings`. The register entry has `cve`, `package`, `severity`, `vendor_status`, `vendor_severity`, `fix_available: false`, `actively_exploited`, `justification`, `mitigation`, `review_date`, and `expires`.
 7. A finding the vendor rates critical or high and still calls vulnerable, and any actively exploited finding, needs `accepted: true` before publication. A scanner critical that the vendor rates minor, such as a no-DSA note, stays in the register and does not use that flag.
 
-Refresh the snapshot and rebuild during the first week of each month. Rebuild sooner when a fix for a registered critical finding, or a fix for an exploited vulnerability, is published. An image that passes its own gate can be published before the other five. A daily check looks for `linux-modules-7.0.0-45-generic` in the Ubuntu security snapshot. It does not rebuild or publish. CVE-2026-100026 remains unaccepted on the Ubuntu 26.04 VMs until that package is in the archive and those two images are rebuilt and reassessed.
+Refresh the snapshot and rebuild during the first week of each month. Rebuild sooner when a fix for a registered critical finding or an exploited vulnerability is published. For CVE-2026-100026, Canonical lists the Ubuntu 26.04 generic kernel fix in `7.0.0-48.48`. Verify the installed module package and running kernel on each Ubuntu VM candidate, then bind that evidence to the image digest. The existing snapshot watch for ABI 45 predates this vendor determination. [Canonical CVE-2026-100026 status](https://ubuntu.com/security/CVE-2026-100026)
 
 The 6 December Debian images were compared with the Debian Security Tracker and the CISA known-exploited catalog. None of the remaining critical or high findings are in that catalog. Debian marks most of them open with urgency not yet assigned and a no-DSA note of minor. Those stay in the register without an acceptance flag.
 
@@ -70,20 +76,40 @@ The `proxmox-kvm` target uses diskimage-builder to create a QCOW2 disk. On a des
 
 ## GitHub Releases
 
-Run publishing from the approved release environment with the authenticated GitHub CLI. Use the signed bundle created by [`release.py prepare`](../README.md#acceptance-signing-and-publication). Each asset must be smaller than 2 GiB. Public promotion checks that the repository has immutable releases enabled, which requires admin read access. [GitHub release asset limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas) · [GitHub immutable release setting](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository)
+Publish each image when its own checks pass. The Cosign workflow uses GitHub Actions OIDC and runs only as `.github/workflows/sign-golden-image.yml` on protected `main`. Configure `golden-image-release` with a custom branch rule for `main`, named Security reviewers, prevention of self-review, and administrator bypass disabled. Enable `GOLDEN_IMAGE_RELEASE_ENVIRONMENT_READY` only after verifying those protections. The Terraform provider key is outside this workflow.
 
-1. Stage the versioned draft. The command sets the GitHub target to the signed source commit and uploads the image, `release.json`, `SHA256SUMS`, and `SHA256SUMS.asc`. It checks each asset's size and digest against GitHub's readback. Rerun with the same signed bundle to resume a partial draft. If GitHub reports an empty upload placeholder after a failed upload, remove that zero-byte asset from the draft before retrying. A conflicting tag or asset stops the command.
+Include the image, `release.json`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`, `sbom.cdx.json`, and `provenance.json`. The checksum manifest covers the image, release metadata, SBOM, and provenance. The Sigstore bundle signs the manifest. Keep acceptance records and raw audit evidence private. Each asset must be smaller than 2 GiB. Public promotion checks whether immutable releases are enabled, which requires admin read access. [GitHub release asset limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas), [GitHub immutable release setting](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository).
 
-   ```bash
-   GOLDEN_APPLY=publish python3 scripts/release.py publish-github "$RELEASE_DIR" \
-     --signer "$SIGNER" --gpg-home "$GPG_HOME"
-   ```
+Generate the public SBOM with `python3 scripts/release.py project-sbom "$RAW_SBOM" "$PUBLIC_SBOM"`. The reviewer checks the projection and records its SHA-256 as `vulnerability_scan.public_sbom_sha256` alongside the raw scan SBOM digest. The reviewer verifies the build run against the protected builder receipts and records its numeric ID as `build_run_id` in signed acceptance. GitHub verifies the run's commit and job outcomes. The private receipts bind the run evidence to the exact candidate. The signed `release.json` includes the public acceptance summary.
 
-2. After the independently signed acceptance validates, designate one operator to publish the draft. Publish under the standing operating authority using the verified bundle from the trusted release signer. Keep other editors and automation off that draft and its tag until verification finishes. GitHub exposes separate verification and publication requests and keeps drafts editable until publication. The command checks the bundle before publication and confirms the published tag, immutability, and assets afterwards. [GitHub release API](https://docs.github.com/en/rest/releases/releases) · [GitHub release asset API](https://docs.github.com/en/rest/releases/assets)
+```bash
+python3 scripts/release.py prepare-keyless "$CANDIDATE" "$APPROVAL" "$APPROVAL_SIGNATURE" "$RELEASE_DIR" \
+  --reviewer "$REVIEWER_FPR" --gpg-home "$GPG_HOME"
+GOLDEN_APPLY=publish python3 scripts/release.py stage-keyless "$RELEASE_DIR"
+MANIFEST_SHA256=$(sha256sum "$RELEASE_DIR/SHA256SUMS" | cut -d ' ' -f 1)
+gh workflow run sign-golden-image.yml --repo zsoftly/zs-golden-images --ref main \
+  -f release_tag="$RELEASE_TAG" -f manifest_sha256="$MANIFEST_SHA256"
+```
 
-   ```bash
-   GOLDEN_APPLY=publish python3 scripts/release.py publish-github "$RELEASE_DIR" \
-     --signer "$SIGNER" --gpg-home "$GPG_HOME" --publish-draft
-   ```
+Use the tag printed by `stage-keyless` for `RELEASE_TAG`. The independent Security reviewer compares the run's artifact and manifest hashes with the private acceptance record. They enter `manifest-sha256:<digest>` as the GitHub environment approval comment, with the exact SHA-256 from the run summary. After the signing job succeeds, download and verify the bundle before publishing.
 
-Each release tag includes the OS, target, and version. Download the four assets together and verify the bundle with the trusted signer before importing it. Use the same procedure for a retained version when rolling back.
+```bash
+gh release download "$RELEASE_TAG" --repo zsoftly/zs-golden-images \
+  --pattern SHA256SUMS.sigstore.json --dir "$RELEASE_DIR"
+python3 scripts/release.py verify-keyless "$RELEASE_DIR"
+GOLDEN_APPLY=publish python3 scripts/release.py publish-keyless "$RELEASE_DIR"
+```
+
+`verify-keyless` requires Cosign in `PATH` and validates the fixed GitHub Actions certificate issuer and workflow identity. `inspect-keyless-github` and `sign-keyless-github` are workflow-only commands.
+
+After download, verify the checksum-manifest signature before trusting any asset:
+
+```bash
+cosign verify-blob SHA256SUMS \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum -c SHA256SUMS
+```
+
+Each release tag includes the OS, target, and version. Apply the same verification to a retained release before rollback provisioning. Legacy GPG verification remains limited to releases that were originally signed with the legacy mechanism.
