@@ -10,7 +10,11 @@ The maintainer has standing authority to deliver verified golden images. Carry r
 
 For each build, use a root-owned approval record tied to the exact reviewed source commit, version, and protected inputs. Preserve runner isolation, fixed dispatcher arguments, and protected checkouts.
 
-For each release, obtain a digest-bound acceptance approval from an independently trusted reviewer and have an independently trusted release signer sign the bundle. Verify the required boot and platform evidence, complete applicable CIS Level 1 coverage, signatures, checksums, and release-tool checks before publication.
+For each release, ZSoftly Security assigns an independent reviewer who did not implement the candidate. The reviewer records a digest-bound signed acceptance for the exact artifact, source commit, and evidence set. Keep the acceptance, raw audit material, reviewer identity, and reviewer comments in the private Security record. Never place them in the public release, workflow logs, pull requests, or repository.
+
+New public releases use GitHub Actions OIDC keyless signing with Cosign. Only `.github/workflows/sign-golden-image.yml` from protected `main` may sign them, through the `golden-image-release` environment. That environment must restrict deployments to `main`, require Security's independent reviewers, and prevent self-review. The workflow certificate identity is `https://github.com/zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main` and its issuer is `https://token.actions.githubusercontent.com`. Do not reuse the Terraform provider GPG key or any other long-lived signing key for new public releases. Older GPG-signed releases remain verifiable under their historical procedure only.
+
+Verify the required boot and platform evidence, complete applicable CIS Level 1 coverage, signatures, checksums, and release-tool checks before publication. Publish each qualifying image independently. Do not delay one image for another target or operating system.
 
 CIS Level 1 and vulnerability scanning are separate gates. CIS Level 1 does not require zero CVEs. A justified configuration exception is acceptable when the assessment records the control, the evidence, and the reason. Account for every applicable benchmark control. Fix genuine configuration failures. Manually verify controls the scanner cannot complete. Investigate scanner defects before changing a setting. Document exceptions, compensating controls, and LXC controls that belong to the Proxmox host. Do not weaken a control or edit scanner output to produce a pass.
 
@@ -22,4 +26,4 @@ Refresh the pinned snapshot, rebuild, rescan, and publish qualifying images on t
 
 Ask for approval before changing production infrastructure or templates, incurring additional costs, performing destructive operations that affect existing systems, or making a major architectural or security decision. Follow the infrastructure process for object-storage publication and retention.
 
-Keep credentials, private site configuration, raw audit evidence, private host details, and signing material outside the public repository.
+Public releases contain the image, `release.json`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`, `sbom.cdx.json`, and `provenance.json`. The checksum manifest covers every public asset other than its own signature bundle. Keep credentials, private site configuration, raw audit evidence, private host details, acceptance records, and signing material outside the public repository.

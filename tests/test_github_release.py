@@ -1,12 +1,12 @@
 """Exercise GitHub publishing against an offline release API fixture."""
 
 import argparse
-from contextlib import redirect_stdout
 import io
 import os
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from test_release import release
@@ -156,3 +156,92 @@ class GitHubReleaseTests(unittest.TestCase):
         self.assets.pop(0)
         self.publish()
         self.assertEqual(self.writes, [self.artifact])
+
+    def test_keyless_signing_requires_protected_main_workflow_oidc_context(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            self.assertRaisesRegex(ValueError, "protected main"),
+        ):
+            release.github_workflow_context()
+        environment = {
+            "GITHUB_ACTIONS": "true",
+            "GITHUB_REPOSITORY": release.GITHUB_REPOSITORY,
+            "GITHUB_REF": "refs/heads/main",
+            "GITHUB_WORKFLOW_REF": "zsoftly/zs-golden-images/.github/workflows/"
+            "sign-golden-image.yml@refs/heads/main",
+            "ACTIONS_ID_TOKEN_REQUEST_URL": "https://token.actions.githubusercontent.com",
+            "ACTIONS_ID_TOKEN_REQUEST_TOKEN": "fixture",
+        }
+        with patch.dict(os.environ, environment, clear=True):
+            release.github_workflow_context()
+
+    def test_candidate_run_requires_each_stage_at_reviewed_commit(self):
+        endpoint = "actions/runs/49610113805"
+        response = {
+            "conclusion": "success",
+            "event": "workflow_dispatch",
+            "head_branch": "main",
+            "head_repository": {"full_name": release.GITHUB_REPOSITORY},
+            "head_sha": self.commit,
+            "path": ".github/workflows/build-candidate.yml",
+        }
+        jobs = {
+            "total_count": 5,
+            "jobs": [
+                {"name": name, "conclusion": "success"}
+                for name in (
+                    "Preflight",
+                    "Build",
+                    "Inspect",
+                    "Smoke",
+                    "Candidate outcome",
+                )
+            ],
+        }
+        responses = {endpoint: response, f"{endpoint}/jobs?per_page=100": jobs}
+        provenance = {"build_run_id": 49610113805}
+        with patch.object(release, "github_api", side_effect=responses.__getitem__):
+            release.candidate_run(provenance, self.commit)
+            jobs["jobs"][3]["conclusion"] = "skipped"
+            with self.assertRaisesRegex(ValueError, "every required stage"):
+                release.candidate_run(provenance, self.commit)
+
+    def test_signing_approval_binds_separate_reviewer_and_exact_manifest(self):
+        manifest_sha256 = "b" * 64
+        endpoint = "environments/golden-image-release"
+        record = {
+            "state": "approved",
+            "comment": f"manifest-sha256:{manifest_sha256}",
+            "user": {"id": 42},
+            "environments": [{"id": 15}],
+        }
+        responses = {
+            endpoint: {
+                "id": 15,
+                "deployment_branch_policy": {"custom_branch_policies": True},
+                "protection_rules": [
+                    {
+                        "type": "required_reviewers",
+                        "prevent_self_review": True,
+                        "reviewers": [{"type": "User", "reviewer": {"id": 42}}],
+                    }
+                ],
+            },
+            f"{endpoint}/deployment-branch-policies": {
+                "total_count": 1,
+                "branch_policies": [{"name": "main", "type": "branch"}],
+            },
+            "actions/runs/100/approvals": [record],
+        }
+        with (
+            patch.dict(os.environ, {"GITHUB_ACTOR_ID": "60", "GITHUB_RUN_ID": "100"}),
+            patch.object(release, "github_api", side_effect=responses.__getitem__),
+        ):
+            release.verify_environment_approval(manifest_sha256)
+            with self.assertRaisesRegex(ValueError, "exact manifest"):
+                release.verify_environment_approval("c" * 64)
+            with (
+                patch.dict(os.environ, {"GITHUB_ACTOR_ID": "42"}),
+                self.assertRaisesRegex(ValueError, "separate configured reviewer"),
+            ):
+                release.verify_environment_approval(manifest_sha256)

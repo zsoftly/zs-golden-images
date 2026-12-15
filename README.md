@@ -162,7 +162,7 @@ python3 scripts/release.py inspect "$CANDIDATE"
 
 This validates artifact checksums and format-specific structure, not successful boot or compatibility. VM inspection requires `qemu-img`. LXC inspection checks the rootfs archive and captured identities. It requires the archive root to be root-owned and mode `0755` so guest users can traverse `/`. It also requires an empty regular `etc/resolv.conf` and rejects a nonempty or nonregular `etc/resolv.conf.ORIG` when present.
 
-An independent reviewer must sign a private acceptance JSON after reviewing real acceptance evidence. The signed acceptance uses `schema_version: 1`, the exact `candidate_sha256` and `artifact_sha256`, an unexpired `expires` date, and an `evidence` array of `{path, sha256}` entries. Each named check must have `status: passed` and an `evidence` array referring to those hashes. Evidence paths resolve relative to the acceptance file.
+ZSoftly Security assigns an independent reviewer for each candidate. The reviewer must not have implemented that candidate and signs a private acceptance JSON after reviewing real acceptance evidence. The signed acceptance uses `schema_version: 1`, the exact `candidate_sha256` and `artifact_sha256`, an unexpired `expires` date, and an `evidence` array of `{path, sha256}` entries. Each named check must have `status: passed` and an `evidence` array referring to those hashes. Evidence paths resolve relative to the acceptance file.
 
 - Common checks: `boot`, `clone_identity`, `network`, `dns`, `time`, `ansible_idempotency`, `patching`, `reboot`, `workload`, `rollback`, `secret_scan`, `vulnerability_scan`, `cis_coverage`, `cis_remediation`, and `wazuh_readiness`.
 - CloudStack checks: `cloud_init`, `guest_agent`, and `cloudstack_compatibility`.
@@ -174,23 +174,47 @@ An independent reviewer must sign a private acceptance JSON after reviewing real
 
 Do not manufacture passing entries to exercise the release path. JSON evidence reporting incomplete coverage, unverified provenance, or blocked promotion prevents acceptance regardless of its filename or acceptance check. Text evidence carrying the audit adapter's matching blocked markers also prevents acceptance. Reviewers assess the evidence; the script verifies signatures, identities, hashes, required fields, and release policy. The existing experimental audit report alone cannot satisfy this gate.
 
-Obtain the expected reviewer and signer fingerprints through the approved organizational process, independently of the candidate and its supplied signatures. They are trusted operator inputs: the CLI proves cryptographic binding to those keys, not organizational authorization or separation of duties. Protect the invoking account, keyring, and any automation supplying those arguments. Perform acceptance and signing in an approved release environment outside the builder; keep private review and signing keys off the builder.
+Keep acceptance evidence and reviewer identity in the private Security record. The release CLI checks the candidate and private acceptance before preparing the public bundle, but the public bundle contains no raw audit logs, private evidence paths, or reviewer details.
 
-Set `APPROVAL` and `APPROVAL_SIGNATURE` to the private reviewed document and detached signature, `REVIEWER` and `SIGNER` to full trusted OpenPGP fingerprints, and `GPG_HOME` to the private keyring. `RELEASE_DIR` must be a new absolute directory outside the checkout. After signed acceptance:
+New public releases use the keyless release commands `prepare-keyless`, `stage-keyless`, `verify-keyless`, and `publish-keyless`. They are signed by Cosign with GitHub Actions OIDC only from `.github/workflows/sign-golden-image.yml` on protected `main`, through the `golden-image-release` environment. That environment restricts deployment to `main`, requires Security review, and prevents self-review. Do not use the Terraform provider GPG key or any other long-lived GPG key for a new public release.
+
+Preparation copies the artifact and writes sanitized `release.json`, `SHA256SUMS`, `sbom.cdx.json`, and `provenance.json`. Signing adds `SHA256SUMS.sigstore.json`. The checksum manifest covers the image, release metadata, SBOM, and provenance. Private raw audit and acceptance evidence are not included. Verify the Sigstore bundle and checksums before every import, including rollback to an earlier approved version:
 
 ```bash
-python3 scripts/release.py check "$CANDIDATE" "$APPROVAL" "$APPROVAL_SIGNATURE" --reviewer "$REVIEWER" --gpg-home "$GPG_HOME"
-python3 scripts/release.py prepare "$CANDIDATE" "$APPROVAL" "$APPROVAL_SIGNATURE" "$RELEASE_DIR" --reviewer "$REVIEWER" --signer "$SIGNER" --gpg-home "$GPG_HOME"
-python3 scripts/release.py verify "$RELEASE_DIR" --signer "$SIGNER" --gpg-home "$GPG_HOME"
+python3 scripts/release.py prepare-keyless "$CANDIDATE" "$APPROVAL" "$APPROVAL_SIGNATURE" "$RELEASE_DIR" \
+  --reviewer "$REVIEWER_FPR" --gpg-home "$GPG_HOME"
+GOLDEN_APPLY=publish python3 scripts/release.py stage-keyless "$RELEASE_DIR"
+MANIFEST_SHA256=$(sha256sum "$RELEASE_DIR/SHA256SUMS" | cut -d ' ' -f 1)
+gh workflow run sign-golden-image.yml --repo zsoftly/zs-golden-images --ref main \
+  -f release_tag="$RELEASE_TAG" -f manifest_sha256="$MANIFEST_SHA256"
 ```
 
-Preparation copies the artifact and writes sanitized release metadata, `SHA256SUMS`, and a detached signature. Private raw audit and acceptance evidence are not included. Keep signing keys outside the source tree and images. Verify the independently trusted signer and checksums before every import, including rollback to an earlier approved version.
+Use the tag printed by `stage-keyless` for `RELEASE_TAG`. The independent Security reviewer compares the run's artifact and manifest hashes with the private acceptance record. They enter `manifest-sha256:<digest>` as the GitHub environment approval comment, with the exact SHA-256 from the run summary. After the signing job succeeds, download and verify the bundle before publishing.
 
-Use [GitHub Releases](docs/level-1-release.md#github-releases) to distribute public image files. Stage a draft from the signed bundle, then publish the verified draft after the release-tool checks pass. The standing authority covers this GitHub publication. The release process runs outside the candidate builder.
+```bash
+gh release download "$RELEASE_TAG" --repo zsoftly/zs-golden-images \
+  --pattern SHA256SUMS.sigstore.json --dir "$RELEASE_DIR"
+python3 scripts/release.py verify-keyless "$RELEASE_DIR"
+GOLDEN_APPLY=publish python3 scripts/release.py publish-keyless "$RELEASE_DIR"
+```
+
+`verify-keyless` requires Cosign in `PATH` and validates the fixed GitHub Actions certificate issuer and workflow identity. The workflow-only signing commands are not operator commands.
+
+```bash
+cosign verify-blob SHA256SUMS \
+  --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+sha256sum -c SHA256SUMS
+```
+
+Use [GitHub Releases](docs/level-1-release.md#github-releases) to distribute public image files. Stage and verify each qualifying image independently, then publish it without waiting for other operating systems or targets. The standing authority covers this GitHub publication. The release process runs outside the candidate builder. Legacy GPG verification is retained only for releases that were originally published with the legacy mechanism.
 
 For private distribution, the S3 publisher requires a private destination JSON with `endpoint_url`, `bucket`, `prefix`, `region`, `canada_storage_approved: true`, and `conditional_writes_verified: true`. Infra verifies Canadian storage, conditional writes, object versioning, and checksum upload and readback before setting these flags. Configure credentials through the AWS CLI's approved credential provider.
 
 Object-storage publication is outside the standing authority. After the required infrastructure authorization, set `DESTINATION` to that private file:
+
+The existing private publisher and its GPG arguments are a legacy path for releases that were originally prepared with that mechanism. It is not a substitute for the keyless GitHub Release workflow.
 
 ```bash
 GOLDEN_APPLY=publish python3 scripts/release.py publish "$RELEASE_DIR" "$DESTINATION" --signer "$SIGNER" --gpg-home "$GPG_HOME"

@@ -1,0 +1,140 @@
+name: Sign golden-image release
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Exact draft release tag to sign
+        required: true
+        type: string
+      manifest_sha256:
+        description: SHA-256 digest of the release manifest
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: golden-image-sign-${{ inputs.release_tag }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'zsoftly/zs-golden-images' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.workflow_ref ==
+      'zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main'
+    name: Verify the exact draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the protected release code
+        # actions/checkout v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Record the reviewed candidate digests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py inspect-keyless-github \
+            "$RELEASE_TAG" "$MANIFEST_SHA256" >> "$GITHUB_STEP_SUMMARY"
+
+  environment-gate:
+    needs: prepare
+    if: >-
+      needs.prepare.result == 'success' &&
+      github.repository == 'zsoftly/zs-golden-images' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.workflow_ref ==
+      'zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main'
+    name: Confirm release environment protection was enabled
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require the configured release-environment gate
+        shell: bash
+        env:
+          RELEASE_ENVIRONMENT_READY: >-
+            ${{ vars.GOLDEN_IMAGE_RELEASE_ENVIRONMENT_READY }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_ENVIRONMENT_READY" != 'true' ]]; then
+            echo 'Release environment protection is not marked ready.' \
+              'Configure golden-image-release with an independent reviewer' \
+              'and prevent self-review before enabling this gate.' >&2
+            exit 1
+          fi
+
+  sign:
+    needs: environment-gate
+    if: >-
+      needs.environment-gate.result == 'success' &&
+      github.repository == 'zsoftly/zs-golden-images' &&
+      github.ref == 'refs/heads/main' &&
+      github.ref_protected &&
+      github.workflow_ref ==
+      'zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main'
+    name: Sign approved draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: golden-image-release
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+    steps:
+      - name: Check out the protected release code
+        # actions/checkout v6.0.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Install pinned Cosign
+        shell: bash
+        env:
+          COSIGN_VERSION: v3.1.6
+        run: |
+          set -euo pipefail
+          cosign_sha256='318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6'
+          cosign_path="$RUNNER_TEMP/cosign"
+          cosign_release='https://github.com/sigstore/cosign/releases/download'
+          cosign_url="${cosign_release}/${COSIGN_VERSION}/cosign-linux-amd64"
+          curl --fail --location --proto '=https' --proto-redir '=https' \
+            --retry 3 \
+            --show-error --silent \
+            --output "$cosign_path" \
+            "$cosign_url"
+          printf '%s  %s\n' "$cosign_sha256" "$cosign_path" | \
+            sha256sum --check --status
+          chmod 0755 "$cosign_path"
+          "$cosign_path" version
+          printf '%s\n' "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Sign the approved draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release.py sign-keyless-github \
+            "$RELEASE_TAG" "$MANIFEST_SHA256"
