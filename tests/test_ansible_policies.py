@@ -337,11 +337,19 @@ class ImagePolicyTests(unittest.TestCase):
         self.assertNotIn('source_image_sha256', result)
 
     def test_lxc_coverage_never_claims_kernel_controls(self):
-        data = task('image_harden', 'Record explicit incomplete hardening coverage')['ansible.builtin.copy']
+        data = task("image_harden", "Record build-time hardening")[
+            "ansible.builtin.copy"
+        ]
         env = jinja2.Environment(undefined=jinja2.StrictUndefined)
         env.filters['to_nice_json'] = json.dumps
         report = json.loads(env.from_string(data['content']).render(golden_target='proxmox-lxc'))
-        self.assertFalse(report['cis_complete'])
+        self.assertEqual(report["baseline"], "zsoftly-hardened")
+        self.assertEqual(report["baseline_version"], "v1")
+        self.assertEqual(report["coverage"], "build-time-only")
+        self.assertNotIn("cis_complete", report)
+        self.assertEqual(
+            report["manual_controls"], ["ZS-GI-JOURNAL-001", "ZS-GI-SERVICES-001"]
+        )
         self.assertEqual(report['acceptance_source'], 'signed-release-metadata')
         self.assertNotIn('promotion_allowed', report)
         self.assertIn('kernel-modules', report['host_owned'])

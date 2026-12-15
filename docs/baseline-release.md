@@ -1,31 +1,46 @@
-# CIS Level 1 images and public releases
+# ZSoftly hardening baseline and public releases
 
-## CIS Level 1 evidence
+## Hardening baseline evidence
 
-Use the CIS Level 1 Server benchmark for the candidate OS. The audit pins identify [Debian 13 benchmark 1.1.0](https://www.cisecurity.org/benchmark/debian_linux) and [Ubuntu 26.04 LTS benchmark 1.0.0](https://www.cisecurity.org/benchmark/ubuntu_linux). Keep the benchmark material, assessment inventory, and supporting evidence in the private approval directory.
+Assess each candidate against the [ZSoftly hardening baseline inventory](../audit/zsoftly-hardening-baseline-v1.json). The catalog gives each guest control a stable ID, its applicable targets, and a scanner or manual check reference. Keep the completed assessment and supporting evidence in the private approval directory.
 
-1. Build and boot the candidate on its intended platform in an isolated test environment. Record the artifact SHA-256 before testing.
-2. Review the full Level 1 Server control inventory for the selected benchmark. Use the pinned audit for available VM checks and assess any omitted controls separately. Resolve failed applicable controls and repeat acceptance against the final image after any remediation or recapture.
-3. Bind the inventory, results, and supporting files by SHA-256 in the signed approval. Submit one report under `checks.cis_coverage.evidence`. The release tool checks the report against the reviewed inventory. The reviewer must confirm that the inventory covers the benchmark and that the supporting evidence establishes each outcome.
+1. Build and boot the candidate on its intended platform in an isolated test environment. Record the artifact SHA-256 before testing. Verify `/etc/golden-image-hardening.json` identifies ZSoftly v1 from the booted candidate. Earlier build records may be used for internal tests. Use fresh evidence for the rebuilt image presented for release.
+2. Assess the controls for the exact operating system and target. Use scanner mappings to locate evidence and verify the manual controls separately. Resolve failed applicable controls and repeat the assessment after rebuilding or recapturing the image.
+3. Sign the private acceptance with `schema_version: 2`. Bind the control inventory, dispositions, and supporting files by SHA-256. Reference one coverage report from `checks.zsoftly_baseline_coverage.evidence` and reference the remediation evidence from `checks.zsoftly_baseline_remediation.evidence`. Preserve original scanner results alongside the reviewer's dispositions.
 
-The coverage report has `coverage: complete`, `raw_provenance: verified`, `promotion_allowed: true`, `target`, `artifact_sha256`, `control_inventory_sha256`, `benchmark`, and `controls`. The `benchmark` object has `family` (`CIS`), `profile` (the candidate OS slug), `version` (the pinned version), `level` (integer `1`), and `system_type` (`Server`). The hashed inventory has the same `benchmark` object and a `control_ids` list.
+The assessment report has `schema_version: 1`, `coverage: complete`, `raw_provenance: verified`, `promotion_allowed: true`, the exact `target` and `artifact_sha256`, a `hardening_baseline` object, and a `controls` map. The `hardening_baseline` object identifies `name: zsoftly-hardened`, `version: v1`, and the catalog's `inventory_sha256`.
 
-The `controls` object has one entry for each reviewed ID. Each result has `status` and `evidence_sha256`, which references supporting evidence in the signed approval. `passed` is the required result for applicable guest controls. Use `not_applicable` with a rationale and supporting evidence where a control does not apply. For LXC, `host_inherited` requires a rationale and evidence from the Proxmox host configuration tested with the image. An LXC assessment applies to that host configuration. The archive alone cannot establish host security on another cluster.
+Use one map entry for each catalog control that applies to the target. Each entry records the catalog's `scanner_check`, a `disposition`, and an `evidence_sha256` listed in the signed acceptance. Use `passed` for verified results, `manual_verified` for manual evidence, and `not_applicable` for controls outside the guest's configuration. Include a rationale for every disposition other than `passed`.
 
-Public release notes may say that an image was assessed against a named CIS benchmark. They must not say that the image is CIS certified, CIS compliant, or free of vulnerabilities. The Center for Internet Security licenses the benchmark text. This repository does not redistribute that text.
+The catalog's `scanner_check` values identify evidence categories. Collect the raw output of the [runtime checks](../ansible/roles/runtime_checks/tasks/main.yml) on the exact guest and supplement it where the role covers only part of a control.
+
+| Check                      | Evidence to verify                                                                                                                                  |
+| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account-policy`           | Account and group policy, credential lock state, and ownership and mode of account databases. Record lock state without collecting password hashes. |
+| `apparmor-policy`          | `aa-status` on the booted VM, including the expected enforced profiles.                                                                             |
+| `effective-ssh-policy`     | Effective `sshd -T` results and, for LXC, the SSH service and socket activation checks.                                                             |
+| `filesystem-module-policy` | Runtime mount options and fstab checks. Review the guest module deny rules and their effective `modprobe -n` results.                               |
+| `firewall-policy`          | Verify the firewall baseline unit and effective rules on the booted VM.                                                                             |
+| `journal-permissions`      | Verify journal storage configuration, ownership, and modes on the booted guest.                                                                     |
+| `listening-services`       | Compare the enabled services and listening sockets with the expected inventory for the guest.                                                       |
+| `pam-password-policy`      | PAM runtime validation and effective password quality settings.                                                                                     |
+| `sysctl-baseline`          | The runtime role's per-setting VM assertions.                                                                                                       |
+| `time-synchronization`     | Chrony service state and evidence of an active time source from `chronyc tracking` and `chronyc sources`.                                           |
+
+Describe accepted images as hardened to the ZSoftly baseline. A CIS Level 1 claim requires active commercial entitlement, complete evidence against the licensed inventory for the exact image and target, and independent Security sign-off. Keep licensed benchmark text outside the public repository and release.
 
 ## Independent Security acceptance
 
-ZSoftly Security assigns the independent reviewer for every candidate. The reviewer must not have implemented the candidate. Before signing acceptance, the reviewer verifies the exact artifact SHA-256, source commit, full CIS coverage report, vulnerability report, SBOM, platform-test evidence, and native smoke evidence. The signed acceptance binds those inputs to the candidate digest and expiration date.
+ZSoftly Security assigns an independent reviewer who did not implement the candidate. The reviewer verifies the exact artifact SHA-256, source commit, baseline assessment, vulnerability report, SBOM, platform evidence, and native smoke evidence. The signed acceptance binds those inputs to the candidate digest and expiration date.
 
 Keep the acceptance record, raw reports, reviewer identity, and review comments in the private Security record for the image. Public releases contain sanitized metadata only. A GitHub workflow log, pull request approval, build completion, or a checksum alone is not independent acceptance.
 
 ## Vulnerability evidence
 
-CIS Level 1 does not require a vulnerability-free image. The vulnerability gate is separate.
+Vulnerability review is a separate release gate.
 
 1. Build from a current pinned snapshot so the image contains the security updates available at that snapshot.
-2. Scan the exact artifact with a database no older than seven days. Keep the complete report and generate an SBOM. Both hashes are bound to `vulnerability_scan`.
+2. Scan the exact artifact with a database no older than seven days. Keep the complete Trivy JSON report and generate an SBOM. Bind both hashes to `vulnerability_scan`. The release tool matches critical and high findings in the report to the residual register by CVE, package, and scanner severity.
 3. Patch every critical or high finding that has a fixed package version, then scan the new artifact again.
 4. For each remaining critical or high finding, compare the installed version with the [Debian Security Tracker](https://security-tracker.debian.org/tracker/) or the [Ubuntu CVE database](https://ubuntu.com/security/cves). Record vendor status, vendor severity, whether a backport already covers the installed version, and whether the vulnerability is being exploited.
 5. Remove a vulnerable package when the image does not need it.
@@ -46,12 +61,11 @@ These outcomes are recorded in the coverage report. They are not scanner passes.
 
 Password quality requires 14 characters, four character classes, and at least one character from each class. The class minimums are `ucredit`, `lcredit`, `dcredit`, and `ocredit` set to `-1`. `minclass = 4` remains. Cloud-init's apt module writes Ubuntu's default `http://archive.ubuntu.com` and `http://security.ubuntu.com` sources on first boot unless `preserve_sources_list` is true. VM images set that flag and keep the signed HTTPS repositories in `zs-runtime.sources`.
 
-- **2.1.23 listening ports**, **6.1.1.1.4 journal permissions**, and **1.1.1.11 unused filesystems** print `Manual` from the pinned audit. **Ubuntu 1.2.1.1** prints `MANUAL` for the Signed-By review. Record `ss -lntu` showing only `sshd`, the journal directory mode, and the module denylist as manual evidence. Changing a setting cannot make those commands pass.
-- **Ubuntu 3.2.7** does not print `Manual`. Its command uses bash process substitution and exited 2 on the scanned guest, with empty output. The VM denylist still disables cramfs, freevxfs, jffs2, hfs, hfsplus, and the uncommon network protocols. A guest with a NIC cannot unload every module under `kernel/net`: the firewall and IPv6 use them, and the Ubuntu audit variable keeps IPv6 enabled. Debian's matching check is the manual command above.
-- **SSH MaxSessions** is 4. The pinned Debian check accepts 2–10 and then rejects any line whose first digit is 1, so the benchmark's own example of 10 fails the negative expression. 4 is within the control and stricter than that example. `DisableForwarding yes` is set in both the drop-in and `sshd_config`.
+- **Guest listeners and journal storage.** Use `ss -lntu` to record the listening sockets and record journal directory modes on the booted guest. Bind that evidence to `ZS-GI-SERVICES-001` and `ZS-GI-JOURNAL-001` respectively.
+- **Guest modules.** For `ZS-GI-FILESYSTEM-001`, review the VM denylist and effective module loading policy for cramfs, freevxfs, jffs2, hfs, and hfsplus. Preserve the VM's networking and firewall dependencies when reviewing the separate network module settings.
+- **SSH MaxSessions** is 4. Verify that value and `DisableForwarding yes` from the effective SSH configuration for `ZS-GI-SSH-001`.
 - **Temporary filesystems on VMs.** diskimage-builder replaces `/etc/fstab` after the rootfs hooks, so the `nosuid,nodev,noexec` records are added in the finalise hook. `/tmp` uses a mount unit. systemd refuses a mount unit for the `/dev/shm` API filesystem, including one with `DefaultDependencies=no`; the image remounts the existing filesystem instead. A boot of the previous artifact confirmed the remount adds `noexec` and that `/tmp` was already mounted with it.
 - **Martian logging.** The sysctl file is applied at boot with the rest of the VM baseline, but `net.ipv4.conf.all.log_martians` and `net.ipv4.conf.default.log_martians` were both 0 after the network came up. Writing 1 at that point read back as 1, so the image applies the same file again after `network-online.target`. The unit does not delay `ssh.service`: on Ubuntu that delay started SSH before cloud-init had finished the host keys. Acceptance starts the unit before it reads the live values. LXC does not set guest sysctl.
-- **LXC host-owned controls** are kernel modules, sysctl, time synchronization, the firewall, temporary filesystem mounts, AppArmor, the bootloader, and disk partitioning. The guest does not set them. The report uses `host_inherited` with the Proxmox host evidence for the configuration tested with that image.
 - **LXC SSH root login** stays `prohibit-password` until `45-provision-lxc-admin.yml` installs the instance administrator and removes the temporary root key. `sshd -T` reports that temporary value as `without-password`. After the cutover, and on every VM image, the effective value is `permitrootlogin no`.
 - **Local password expiry checks** that require a password hash do not apply when the image has no local password. `login.defs` sets the aging defaults for any account created later. Cloud-init users are key-only. The Ubuntu user checks print nothing for a locked or empty password field, and the positive expression then fails. That is the same condition.
 - **Separate `/home`, `/var`, `/var/tmp`, `/var/log`, and `/var/log/audit` partitions** do not apply to a single-filesystem cloud image. Debian skips those mount and fstab checks. Ubuntu reports a mount error and a missing fstab option. The image does not add those partitions. `noexec` on `/var` or `/home` would break logging, packages, and customer home directories.
@@ -66,9 +80,9 @@ Proxmox writes the container address into the guest and replaces the empty `/etc
 
 On 7 December 2026 the Ubuntu 26.04 archive `8cbfa89bb613c80ed397dbd5038c1deb033ffee8e1cc271eb91ce0997a7a9997` booted with `eth0` at its configured address. The guest had a default route, internal DNS, and external DNS. SSH worked before reboot and after reboot. The machine ID and SSH host key stayed the same once the first boot had finished. `chrony` was not installed. The Debian archive `d0f9d5d23099cdfc34208fd06d441d8600519aa814eee7f0a0390c05472213ae` started `sshd`. The machine ID and host key stayed stable after first boot. `eth0` stayed down because the archive omitted `ifupdown`. A reboot after installing `ifupdown` applied the configured address, the gateway, and DNS. The Debian container build includes `ifupdown`. The Debian archive above fails the network test.
 
-The designated test node ran `pve-manager/9.2.11` and kernel `7.0.14-24-pve`. Measured host state: chrony active and NTP synchronized, `pve-firewall` active, AppArmor enabled. The guest clock follows the host clock. Record chrony, `pve-firewall`, and AppArmor as `host_inherited` for a test on this host. This host does not meet the CIS kernel sysctl or module-denylist controls. Those controls stay customer host requirements. Do not record them as passed inherited controls.
+For release acceptance, test the exact archive as an unprivileged container on an approved disposable host. Verify its network, DNS, guest services, SSH recovery, restart, and applicable in-container hardening controls.
 
-A customer who deploys the archive on another host supplies the veth, address, gateway, and DNS. The host must keep the clock synchronized. AppArmor, the firewall, kernel modules, and sysctl are host-owned. This archive leaves AppArmor, the firewall, kernel modules, and sysctl unset. A test on one Proxmox node does not establish host security on another cluster.
+For deployment, configure the container network, address, gateway, and DNS. The Proxmox operator must provide host time synchronization, AppArmor confinement, firewall enforcement, kernel module restrictions, and the appropriate kernel and filesystem policies. Apply the host's own bootloader and storage policies. Assess these prerequisites on the deployment host separately from the container image.
 
 ## Proxmox VM acceptance
 
@@ -79,6 +93,8 @@ The `proxmox-kvm` target uses diskimage-builder to create a QCOW2 disk. On a des
 Publish each image when its own checks pass. The Cosign workflow uses GitHub Actions OIDC and runs only as `.github/workflows/sign-golden-image.yml` on protected `main`. Configure `golden-image-release` with a custom branch rule for `main`, named Security reviewers, prevention of self-review, and administrator bypass disabled. Enable `GOLDEN_IMAGE_RELEASE_ENVIRONMENT_READY` only after verifying those protections. The Terraform provider key is outside this workflow.
 
 Include the image, `release.json`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`, `sbom.cdx.json`, and `provenance.json`. The checksum manifest covers the image, release metadata, SBOM, and provenance. The Sigstore bundle signs the manifest. Keep acceptance records and raw audit evidence private. Each asset must be smaller than 2 GiB. Public promotion checks whether immutable releases are enabled, which requires admin read access. [GitHub release asset limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas), [GitHub immutable release setting](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository).
+
+The signed `release.json` and `provenance.json` identify the exact ZSoftly hardening inventory. The public test summary records baseline acceptance. Keep per-control details in the private Security record.
 
 Generate the public SBOM with `python3 scripts/release.py project-sbom "$RAW_SBOM" "$PUBLIC_SBOM"`. The reviewer checks the projection and records its SHA-256 as `vulnerability_scan.public_sbom_sha256` alongside the raw scan SBOM digest. The reviewer verifies the build run against the protected builder receipts and records its numeric ID as `build_run_id` in signed acceptance. GitHub verifies the run's commit and job outcomes. The private receipts bind the run evidence to the exact candidate. The signed `release.json` includes the public acceptance summary.
 

@@ -1,6 +1,6 @@
 # Manual candidate pipeline
 
-The workflow runs one selected image through `preflight → build → inspect → smoke`, followed by an outcome summary. A successful chain produces a native-tested experimental candidate. Platform compatibility, full CIS coverage, security acceptance, signing and publication remain separate gates.
+The workflow runs one selected image through `preflight → build → inspect → smoke`, followed by an outcome summary. A successful chain produces a native-tested experimental candidate. Platform compatibility, ZSoftly baseline coverage, security acceptance, signing, and publication remain release gates.
 
 Each job runs from `main` in this repository on the same fixed image-builder labels. There is no checkout, third-party action, job-workspace source execution or artifact upload. GitHub receives stage outcomes and an opaque binding digest. Site inputs, images, logs and detailed evidence stay in protected builder storage. Profile/target choices and normal Actions metadata remain visible on GitHub.
 

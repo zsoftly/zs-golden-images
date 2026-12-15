@@ -87,75 +87,39 @@ class GitHubReleaseTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             release.publish_github(self.args)
 
-    def test_staging_and_retry_keep_a_verified_draft(self):
-        self.publish()
-        self.assertTrue(self.remote["draft"])
-        self.assertEqual(self.writes, ["create draft", *self.files])
-        self.writes.clear()
-        self.publish()
-        self.assertEqual(self.writes, [])
-
-    def test_explicit_publication_reads_back_the_asset_set_and_commit(self):
-        self.publish()
-        self.args.publish_draft = True
-        self.writes.clear()
-        self.publish()
-        self.assertFalse(self.remote["draft"])
-        self.assertEqual(self.writes, ["publish draft"])
-        self.writes.clear()
-        self.publish()
-        self.args.publish_draft = False
-        with self.assertRaisesRegex(ValueError, "already public"):
+    def test_legacy_github_publication_is_retired(self):
+        with self.assertRaisesRegex(ValueError, "Legacy GPG GitHub publication"):
             self.publish()
-        self.assertEqual(self.writes, [])
 
-    def test_missing_conflicting_and_tampered_assets_block_publication(self):
-        self.publish()
-        self.args.publish_draft = True
-        self.writes.clear()
-        expected = self.assets.copy()
-        for assets, reason in ((expected[:-1], "missing verified assets"),
-                               ([*expected, {"name": "private-audit.json"}], "Unexpected"),
-                               ([{**expected[0], "digest": "sha256:" + "f" * 64}, *expected[1:]], "digest mismatch")):
-            with self.subTest(reason=reason):
-                self.assets = assets
-                with self.assertRaisesRegex(ValueError, reason):
-                    self.publish()
-        self.assertEqual(self.writes, [])
+    def test_keyless_publication_refuses_historical_cis_metadata(self):
+        legacy = {
+            "profile": "debian-13",
+            "target": "proxmox-kvm",
+            "version": "20261123",
+            "source_commit": self.commit,
+            "cis_level_1": release.cis_benchmark("debian-13"),
+        }
+        with (
+            patch.dict(os.environ, {"GOLDEN_APPLY": "publish"}),
+            patch.object(release, "verify_keyless_release", return_value=(legacy, {})),
+            self.assertRaisesRegex(ValueError, "verification-only"),
+        ):
+            release.publish_keyless(argparse.Namespace(directory=self.directory))
 
-    def test_guardrails_reject_unapproved_oversize_and_conflicting_tag_without_writes(self):
-        with patch.dict(os.environ, {"GOLDEN_APPLY": ""}):
-            with self.assertRaisesRegex(ValueError, "GOLDEN_APPLY"):
-                self.publish()
-        with patch.object(release, "GITHUB_MAX_ASSET", len(self.artifact)):
-            with self.assertRaisesRegex(ValueError, "smaller than 2 GiB"):
-                self.publish()
-        self.tag_sha = "b" * 40
-        with self.assertRaisesRegex(ValueError, "different source commit"):
-            self.publish()
-        self.release_data.pop("cis_level_1")
-        with self.assertRaisesRegex(ValueError, "CIS Level 1"):
-            self.publish()
-        self.assertEqual(self.writes, [])
-
-    def test_publication_requires_repository_immutability(self):
-        self.publish()
-        self.args.publish_draft = True
-        self.immutable_enabled = False
-        self.writes.clear()
-        with self.assertRaisesRegex(ValueError, "Enable GitHub immutable releases"):
-            self.publish()
-        self.assertEqual(self.writes, [])
-
-    def test_empty_upload_placeholder_requires_review_before_retry(self):
-        self.publish()
-        self.assets[0] = {"name": self.artifact, "size": 0, "state": "starter"}
-        self.writes.clear()
-        with self.assertRaisesRegex(ValueError, "empty upload placeholder"):
-            self.publish()
-        self.assets.pop(0)
-        self.publish()
-        self.assertEqual(self.writes, [self.artifact])
+    def test_keyless_staging_refuses_historical_cis_metadata(self):
+        legacy = {
+            "profile": "debian-13",
+            "target": "proxmox-kvm",
+            "version": "20261123",
+            "source_commit": self.commit,
+            "cis_level_1": release.cis_benchmark("debian-13"),
+        }
+        with (
+            patch.dict(os.environ, {"GOLDEN_APPLY": "publish"}),
+            patch.object(release, "verify_keyless_unsigned", return_value=(legacy, {})),
+            self.assertRaisesRegex(ValueError, "ZSoftly baseline evidence"),
+        ):
+            release.stage_keyless(argparse.Namespace(directory=self.directory))
 
     def test_keyless_signing_requires_protected_main_workflow_oidc_context(self):
         with (

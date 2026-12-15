@@ -1,0 +1,59 @@
+{
+  "baseline": {
+    "name": "zsoftly-hardened",
+    "version": "v1"
+  },
+  "controls": [
+    {
+      "id": "ZS-GI-ACCOUNT-001",
+      "scanner_check": "account-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-APPARMOR-001",
+      "scanner_check": "apparmor-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    },
+    {
+      "id": "ZS-GI-FIREWALL-001",
+      "scanner_check": "firewall-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    },
+    {
+      "id": "ZS-GI-FILESYSTEM-001",
+      "scanner_check": "filesystem-module-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    },
+    {
+      "id": "ZS-GI-JOURNAL-001",
+      "scanner_check": "journal-permissions",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-PAM-001",
+      "scanner_check": "pam-password-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-SSH-001",
+      "scanner_check": "effective-ssh-policy",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-SYSCTL-001",
+      "scanner_check": "sysctl-baseline",
+      "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    },
+    {
+      "id": "ZS-GI-SERVICES-001",
+      "scanner_check": "listening-services",
+      "targets": ["cloudstack-kvm", "proxmox-kvm", "proxmox-lxc"]
+    },
+    {
+      "id": "ZS-GI-TIME-001",
+      "scanner_check": "time-synchronization",
+      "targets": ["cloudstack-kvm", "proxmox-kvm"]
+    }
+  ],
+  "schema_version": 1
+}
