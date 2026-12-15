@@ -97,9 +97,15 @@
       - enable
       - --no-reload
       - "{{ item }}"
-  loop: "{{ ['ssh', 'rsyslog', 'cron'] + (['chrony', 'systemd-networkd', 'systemd-resolved', 'apparmor'] if golden_target != 'proxmox-lxc' else []) }}"
+  loop: "{{ ['ssh.service' if golden_target == 'proxmox-lxc' else 'ssh', 'rsyslog', 'cron'] + (['chrony', 'systemd-networkd', 'systemd-resolved', 'apparmor'] if golden_target != 'proxmox-lxc' else []) }}"
   register: golden_enable_service
   changed_when: "'Created symlink' in golden_enable_service.stderr"
+- name: Disable SSH socket activation in container images
+  ansible.builtin.command:
+    argv: [systemctl, disable, --no-reload, ssh.socket]
+  register: golden_disable_ssh_socket
+  changed_when: "'Removed' in golden_disable_ssh_socket.stdout or 'Removed' in golden_disable_ssh_socket.stderr"
+  when: golden_target == 'proxmox-lxc'
 - name: Enable Debian container network configuration on first boot
   ansible.builtin.command:
     argv: [systemctl, enable, --no-reload, networking.service]

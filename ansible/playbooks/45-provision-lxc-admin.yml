@@ -92,6 +92,15 @@
         set -eu
         config=/etc/ssh/sshd_config.d/00-golden-images.conf
         test -f "$config" && test ! -L "$config" || exit 1
+        service_enabled=$(/usr/bin/systemctl is-enabled ssh.service || true)
+        service_active=$(/usr/bin/systemctl is-active ssh.service || true)
+        socket_enabled=$(/usr/bin/systemctl is-enabled ssh.socket || true)
+        socket_active=$(/usr/bin/systemctl is-active ssh.socket || true)
+        if [ "$service_enabled" != enabled ] || [ "$service_active" != active ] ||
+           [ "$socket_enabled" != disabled ] || [ "$socket_active" != inactive ]; then
+          printf '%s\n' 'SSH cutover requires ssh.service to own the listener. Check ssh.service and ssh.socket before retrying.' >&2
+          exit 1
+        fi
         stage=$(mktemp -d /etc/ssh/.golden-root-cutover.XXXXXX)
         trap 'rm -f -- "$stage/prior" "$stage/proposed"; rmdir -- "$stage"' EXIT
         cp -p -- "$config" "$stage/prior"

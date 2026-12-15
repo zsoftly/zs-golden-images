@@ -19,6 +19,25 @@
     that:
       - ansible_facts.services[item].state == 'running'
   loop: "{{ ['ssh.service', 'rsyslog.service'] + (['qemu-guest-agent.service', 'chrony.service'] if golden_target != 'proxmox-lxc' else []) }}"
+- name: Read LXC SSH socket activation state
+  ansible.builtin.command:
+    argv: [systemctl, show, --property=ActiveState, --value, ssh.socket]
+  register: golden_lxc_ssh_socket_state
+  changed_when: false
+  when: golden_target == 'proxmox-lxc'
+- name: Read LXC SSH socket enablement
+  ansible.builtin.command:
+    argv: [systemctl, is-enabled, ssh.socket]
+  register: golden_lxc_ssh_socket_enabled
+  changed_when: false
+  failed_when: false
+  when: golden_target == 'proxmox-lxc'
+- name: Require the SSH service as the sole LXC activation owner
+  ansible.builtin.assert:
+    that:
+      - golden_lxc_ssh_socket_state.stdout == 'inactive'
+      - golden_lxc_ssh_socket_enabled.stdout == 'disabled'
+  when: golden_target == 'proxmox-lxc'
 - name: Require completed cloud-init on VMs
   ansible.builtin.command: cloud-init status --wait
   timeout: 180

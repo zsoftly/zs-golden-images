@@ -193,6 +193,26 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertIn('MaxSessions 4\n', rendered)
             self.assertNotIn('MaxSessions 10', rendered)
 
+    def test_lxc_ssh_uses_service_activation_without_a_socket_owner(self):
+        enable = task('image_configure', 'Enable services for the next guest boot only')
+        service_loop = jinja2.nativetypes.NativeEnvironment(
+            undefined=jinja2.StrictUndefined).from_string(enable['loop'])
+        self.assertEqual(service_loop.render(golden_target='proxmox-lxc')[0], 'ssh.service')
+        self.assertEqual(service_loop.render(golden_target='proxmox-kvm')[0], 'ssh')
+        disable = task('image_configure', 'Disable SSH socket activation in container images')
+        self.assertEqual(disable['ansible.builtin.command']['argv'],
+                         ['systemctl', 'disable', '--no-reload', 'ssh.socket'])
+        self.assertEqual(disable['when'], "golden_target == 'proxmox-lxc'")
+        socket_state = task('runtime_checks', 'Read LXC SSH socket activation state')
+        self.assertEqual(socket_state['ansible.builtin.command']['argv'],
+                         ['systemctl', 'show', '--property=ActiveState', '--value', 'ssh.socket'])
+        socket_enablement = task('runtime_checks', 'Read LXC SSH socket enablement')
+        self.assertEqual(socket_enablement['ansible.builtin.command']['argv'],
+                         ['systemctl', 'is-enabled', 'ssh.socket'])
+        sole_owner = task('runtime_checks', 'Require the SSH service as the sole LXC activation owner')
+        self.assertIn("golden_lxc_ssh_socket_state.stdout == 'inactive'", sole_owner['ansible.builtin.assert']['that'])
+        self.assertIn("golden_lxc_ssh_socket_enabled.stdout == 'disabled'", sole_owner['ansible.builtin.assert']['that'])
+
     def test_sshd_config_matches_the_drop_in_limits(self):
         loop = task('image_harden', 'Write the SSH settings the benchmark reads from sshd_config')['loop']
         values = {item['key']: item['value'] for item in loop}
@@ -699,7 +719,16 @@ class ImagePolicyTests(unittest.TestCase):
                 path = shlex.quote(str(config))
                 mock = root / 'systemctl'
                 check = 'true' if allow_reload else f'! grep -qx "PermitRootLogin no" {path}'
-                mock.write_text(f'#!/bin/sh\nprintf "reload\\n" >> {shlex.quote(str(root / "calls"))}\n{check}\n')
+                mock.write_text(
+                    '#!/bin/sh\n'
+                    'case "$1:$2" in\n'
+                    '  is-enabled:ssh.service) printf "enabled\\n" ;;\n'
+                    '  is-active:ssh.service) printf "active\\n" ;;\n'
+                    '  is-enabled:ssh.socket) printf "disabled\\n"; exit 1 ;;\n'
+                    '  is-active:ssh.socket) printf "inactive\\n"; exit 3 ;;\n'
+                    f'  reload:ssh.service) printf "reload\\n" >> {shlex.quote(str(root / "calls"))}; {check} ;;\n'
+                    '  *) exit 99 ;;\n'
+                    'esac\n')
                 mock.chmod(0o755)
                 script = cutover['ansible.builtin.raw'].replace(
                     'config=/etc/ssh/sshd_config.d/00-golden-images.conf', f'config={path}').replace(
@@ -711,6 +740,36 @@ class ImagePolicyTests(unittest.TestCase):
                 self.assertEqual(config.stat().st_mode & 0o777, 0o644)
                 self.assertEqual((root / 'calls').read_text().splitlines(), ['reload'] * (1 if allow_reload else 2))
                 self.assertFalse(list(root.glob('.cutover.*')))
+
+    def test_lxc_root_cutover_refuses_competing_ssh_owners_before_editing_policy(self):
+        play = yaml.safe_load((ROOT / 'ansible/playbooks/45-provision-lxc-admin.yml').read_text())[0]
+        cutover = next(item for item in play['tasks'] if item['name'].startswith('Disable temporary root SSH'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / 'policy.conf'
+            original = 'PermitRootLogin prohibit-password\nPasswordAuthentication no\n'
+            config.write_text(original)
+            config.chmod(0o644)
+            path = shlex.quote(str(config))
+            mock = root / 'systemctl'
+            mock.write_text(
+                '#!/bin/sh\n'
+                'case "$1:$2" in\n'
+                '  is-enabled:ssh.service|is-enabled:ssh.socket) printf "enabled\\n" ;;\n'
+                '  is-active:ssh.service|is-active:ssh.socket) printf "active\\n" ;;\n'
+                f'  reload:ssh.service) printf "reload\\n" >> {shlex.quote(str(root / "calls"))} ;;\n'
+                '  *) exit 99 ;;\n'
+                'esac\n')
+            mock.chmod(0o755)
+            script = cutover['ansible.builtin.raw'].replace(
+                'config=/etc/ssh/sshd_config.d/00-golden-images.conf', f'config={path}').replace(
+                '/etc/ssh/.golden-root-cutover.XXXXXX', shlex.quote(str(root / '.cutover.XXXXXX'))).replace(
+                '/usr/sbin/sshd -t', 'true').replace('/usr/bin/systemctl', shlex.quote(str(mock)))
+            result = subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(config.read_text(), original)
+            self.assertFalse((root / 'calls').exists())
+            self.assertFalse(list(root.glob('.cutover.*')))
 
 
 if __name__ == '__main__':
