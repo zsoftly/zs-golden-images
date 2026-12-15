@@ -223,31 +223,33 @@
     group: root
     mode: '0644'
     content: |
-      install cramfs /bin/true
+      install cramfs /bin/false
       blacklist cramfs
-      install freevxfs /bin/true
+      install freevxfs /bin/false
       blacklist freevxfs
-      install hfs /bin/true
+      install hfs /bin/false
       blacklist hfs
-      install hfsplus /bin/true
+      install hfsplus /bin/false
       blacklist hfsplus
-      install jffs2 /bin/true
+      install jffs2 /bin/false
       blacklist jffs2
-      install usb-storage /bin/true
+      install udf /bin/false
+      blacklist udf
+      install usb-storage /bin/false
       blacklist usb-storage
-      install firewire-core /bin/true
+      install firewire-core /bin/false
       blacklist firewire-core
-      install dccp /bin/true
+      install dccp /bin/false
       blacklist dccp
-      install sctp /bin/true
+      install sctp /bin/false
       blacklist sctp
-      install rds /bin/true
+      install rds /bin/false
       blacklist rds
-      install tipc /bin/true
+      install tipc /bin/false
       blacklist tipc
-      install atm /bin/true
+      install atm /bin/false
       blacklist atm
-      install can /bin/true
+      install can /bin/false
       blacklist can
   when: golden_target != 'proxmox-lxc'
 - name: Keep container images from carrying VM module policy
@@ -265,11 +267,11 @@
     group: root
     mode: '0644'
     content: |
-      install cramfs /bin/true
-      install freevxfs /bin/true
-      install hfs /bin/true
-      install hfsplus /bin/true
-      install jffs2 /bin/true
+      install cramfs /bin/false
+      install freevxfs /bin/false
+      install hfs /bin/false
+      install hfsplus /bin/false
+      install jffs2 /bin/false
   when: golden_target != 'proxmox-lxc'
 - name: Blacklist unused filesystem modules without replacing the distribution list
   ansible.builtin.lineinfile:
