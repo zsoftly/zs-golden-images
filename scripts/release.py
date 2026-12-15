@@ -91,7 +91,12 @@ def snapshot(path):
             f"Snapshot exceeds {MAX_SNAPSHOT_BYTES} byte limit: {path}",
         )
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
-            return stream.read()
+            contents = stream.read(MAX_SNAPSHOT_BYTES + 1)
+        require(
+            len(contents) <= MAX_SNAPSHOT_BYTES,
+            f"Snapshot exceeds {MAX_SNAPSHOT_BYTES} byte limit: {path}",
+        )
+        return contents
     finally:
         os.close(descriptor)
 

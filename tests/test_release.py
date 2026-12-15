@@ -358,6 +358,23 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(release, "verify_signature", side_effect=mutate_approval):
             self.assertEqual(self.check()[0]["target"], "proxmox-lxc")
 
+    def test_snapshot_enforces_limit_when_the_file_grows_after_stat(self):
+        path = self.root / "growing.json"
+        path.write_bytes(b"{}")
+        original_fstat = release.os.fstat
+
+        def grow_file(descriptor):
+            metadata = original_fstat(descriptor)
+            path.write_bytes(b'{"grown":true}')
+            return metadata
+
+        with (
+            patch.object(release, "MAX_SNAPSHOT_BYTES", 4),
+            patch.object(release.os, "fstat", side_effect=grow_file),
+            self.assertRaisesRegex(ValueError, "Snapshot exceeds 4 byte limit"),
+        ):
+            release.snapshot(path)
+
     def test_unaccepted_vendor_critical_is_rejected(self):
         today = self.accepted["vulnerability_scan"]["database_updated"]
         self.accepted["vulnerability_scan"].update(critical=1, high=0, residual_findings=[{
