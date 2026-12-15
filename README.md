@@ -132,6 +132,8 @@ The runtime variables include `golden_runtime_approved`, `golden_profile`, `gold
 
 For LXC, per-instance administrator provisioning must verify a fresh non-root SSH connection and selected sudo permissions before disabling temporary root-key access. The [LXC administrator playbook](ansible/playbooks/45-provision-lxc-admin.yml) accepts private per-instance key, host-trust, username, and sudo-policy inputs. No employee key is built into the generic archive.
 
+LXC images use `ssh.service` as the only listener. The cutover checks the service and socket before editing SSH policy. Rebuild earlier disposable candidates that enabled both units so acceptance tests measure the corrected archive.
+
 The [runtime VM remediation playbook](ansible/playbooks/50-remediate-vm.yml) provides a separate guarded path for a pinned upstream CIS role on an authorized disposable KVM candidate. It requires reviewed control selections, explicit exceptions, tested recovery access, firewall review, matching benchmark identity, and an unmodified pinned role checkout. Level 2 and embedded audits are disabled. It does not run during offline assembly and does not support LXC. Any runtime mutation requires reboot, a fresh audit, sanitization, recapture, and acceptance of the resulting artifact before release; an approval for the earlier disk cannot cover it.
 
 Prepare the pinned role into a new absolute `ROLE_DIR` outside the checkout without executing it:
