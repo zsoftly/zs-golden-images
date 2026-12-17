@@ -199,6 +199,16 @@ class ImagePolicyTests(unittest.TestCase):
             undefined=jinja2.StrictUndefined).from_string(enable['loop'])
         self.assertEqual(service_loop.render(golden_target='proxmox-lxc')[0], 'ssh.service')
         self.assertEqual(service_loop.render(golden_target='proxmox-kvm')[0], 'ssh')
+        preset = task('image_configure', 'Keep SSH service activation through container first boot')
+        self.assertEqual(preset['when'], "golden_target == 'proxmox-lxc'")
+        self.assertEqual(
+            preset['ansible.builtin.copy']['dest'],
+            '/etc/systemd/system-preset/00-golden-images-ssh.preset',
+        )
+        self.assertEqual(
+            preset['ansible.builtin.copy']['content'].splitlines(),
+            ['enable ssh.service', 'disable ssh.socket'],
+        )
         disable = task('image_configure', 'Disable SSH socket activation in container images')
         self.assertEqual(disable['ansible.builtin.command']['argv'],
                          ['systemctl', 'disable', '--no-reload', 'ssh.socket'])
