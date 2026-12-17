@@ -100,6 +100,25 @@
   loop: "{{ ['ssh.service' if golden_target == 'proxmox-lxc' else 'ssh', 'rsyslog', 'cron'] + (['chrony', 'systemd-networkd', 'systemd-resolved', 'apparmor'] if golden_target != 'proxmox-lxc' else []) }}"
   register: golden_enable_service
   changed_when: "'Created symlink' in golden_enable_service.stderr"
+- name: Create the container systemd preset directory
+  ansible.builtin.file:
+    path: /etc/systemd/system-preset
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: golden_target == 'proxmox-lxc'
+- name: Keep SSH service activation through container first boot
+  ansible.builtin.copy:
+    dest: /etc/systemd/system-preset/00-golden-images-ssh.preset
+    owner: root
+    group: root
+    mode: '0644'
+    # First boot applies the vendor presets when the machine ID is absent.
+    content: |
+      enable ssh.service
+      disable ssh.socket
+  when: golden_target == 'proxmox-lxc'
 - name: Disable SSH socket activation in container images
   ansible.builtin.command:
     argv: [systemctl, disable, --no-reload, ssh.socket]

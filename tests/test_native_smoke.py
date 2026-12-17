@@ -123,6 +123,23 @@ class NativeSiteTests(unittest.TestCase):
 
 
 class LxcRuntimePathTests(unittest.TestCase):
+    def test_restart_readiness_uses_pinned_admin_ssh(self):
+        process = object()
+        key = Path('/private/admin-key')
+        ssh_options = ['-o', 'StrictHostKeyChecking=yes']
+        result = SimpleNamespace(stdout=common.USER + '\n')
+
+        with (patch.object(lxc_smoke.vm, 'wait_for', side_effect=lambda proc, callback: callback()) as wait,
+              patch.object(lxc_smoke, 'run', return_value=result) as run):
+            lxc_smoke.wait_for_authenticated_ssh(process, 4321, ssh_options, key, common.USER)
+
+        wait.assert_called_once()
+        self.assertEqual(
+            run.call_args.args[0],
+            ['nsenter', '-t', '4321', '-n', '--', 'ssh', *ssh_options, '-i', key,
+             common.USER + '@127.0.0.1', 'id', '-un'],
+        )
+
     def test_seed_hostname_replaces_only_the_disposable_clone_entry(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

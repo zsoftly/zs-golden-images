@@ -113,6 +113,22 @@ def seed_hostname(rootfs, hostname, id_base):
             staged.unlink(missing_ok=True)
 
 
+def wait_for_authenticated_ssh(
+    process: subprocess.Popen[bytes], pid: int, ssh_options: list[str], key: Path, user: str
+) -> None:
+    """Wait for the pinned host key and the expected SSH account."""
+
+    def authenticated() -> None:
+        result = run(
+            ['nsenter', '-t', str(pid), '-n', '--', 'ssh', *ssh_options,
+             '-i', key, f'{user}@127.0.0.1', 'id', '-un'],
+            timeout=15,
+        )
+        require(result.stdout.strip() == user, 'SSH authenticated as an unexpected user')
+
+    vm.wait_for(process, authenticated)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--site', type=Path, required=True, help='Private native smoke site JSON')
@@ -258,8 +274,7 @@ def main():
         common = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=yes',
                   '-o', 'UserKnownHostsFile=' + str(known), '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'ConnectTimeout=5',
                   '-o', 'ControlMaster=no', '-o', 'ControlPath=none']
-        vm.wait_for(process, lambda: run(['nsenter', '-t', str(pid), '-n', '--', 'ssh', *common,
-                                         '-i', key, 'root@127.0.0.1', 'true'], timeout=15))
+        wait_for_authenticated_ssh(process, pid, common, key, 'root')
         inventory = {'all': {'children': {'golden_candidates': {'hosts': {'smoke': {
             'ansible_host': '127.0.0.1', 'ansible_user': 'root', 'ansible_ssh_private_key_file': str(key),
             'ansible_python_interpreter': '/usr/bin/python3', 'ansible_ssh_common_args': shlex.join(common)}}}}}}
@@ -288,6 +303,7 @@ def main():
         after, pid = start('restart.log')
         require_stable(first, after, ('machine_id', 'host_key', 'hostname'))
         write_json(evidence / 'identity-restart.json', after)
+        wait_for_authenticated_ssh(process, pid, common, key, vm.USER)
         play('40-verify-runtime.yml', 'verify', 'runtime-restart.log', pid)
         if previous is not None:
             require_unique(previous['identity'], after, ('machine_id', 'host_key', 'hostname'))
