@@ -596,7 +596,7 @@
         owner: root
         group: root
         mode: '0644'
-        # Proxmox rewrites the file when it randomizes schedules during CT creation.
+        # Proxmox rewrites this file when it randomizes cron schedules.
         content: |
           [Service]
           ExecStartPre=/usr/bin/chmod 0600 /etc/crontab
