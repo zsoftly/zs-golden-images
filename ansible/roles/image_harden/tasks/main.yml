@@ -580,6 +580,26 @@
     owner: root
     group: root
     mode: '0600'
+- name: Restore the system crontab mode before cron starts on LXC
+  when: golden_target == 'proxmox-lxc'
+  block:
+    - name: Create the cron unit drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/cron.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+    - name: Install the LXC crontab mode drop-in
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/cron.service.d/60-golden-image-crontab.conf
+        owner: root
+        group: root
+        mode: '0644'
+        # Proxmox rewrites this file when it randomizes cron schedules.
+        content: |
+          [Service]
+          ExecStartPre=/usr/bin/chmod 0600 /etc/crontab
 - name: Mount temporary filesystems without execution on VMs
   when: golden_target != 'proxmox-lxc'
   block:
