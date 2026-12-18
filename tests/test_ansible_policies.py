@@ -223,6 +223,25 @@ class ImagePolicyTests(unittest.TestCase):
         self.assertIn("golden_lxc_ssh_socket_state.stdout == 'inactive'", sole_owner['ansible.builtin.assert']['that'])
         self.assertIn("golden_lxc_ssh_socket_enabled.stdout == 'disabled'", sole_owner['ansible.builtin.assert']['that'])
 
+    def test_lxc_restores_crontab_mode_before_cron_starts(self):
+        hardening = task('image_harden', 'Restore the system crontab mode before cron starts on LXC')
+        self.assertEqual(hardening['when'], "golden_target == 'proxmox-lxc'")
+        drop_in = hardening['block'][1]['ansible.builtin.copy']
+        self.assertEqual(
+            drop_in['dest'],
+            '/etc/systemd/system/cron.service.d/60-golden-image-crontab.conf',
+        )
+        self.assertEqual(
+            drop_in['content'].splitlines(),
+            ['[Service]', 'ExecStartPre=/usr/bin/chmod 0600 /etc/crontab'],
+        )
+        runtime = task('runtime_checks', 'Validate the LXC system crontab after guest boot')
+        self.assertEqual(runtime['when'], hardening['when'])
+        self.assertEqual(runtime['block'][0]['ansible.builtin.stat']['path'], '/etc/crontab')
+        checks = runtime['block'][1]['ansible.builtin.assert']['that']
+        self.assertIn("golden_lxc_crontab.stat.mode == '0600'", checks)
+        self.assertIn("ansible_facts.services['cron.service'].state == 'running'", checks)
+
     def test_sshd_config_matches_the_drop_in_limits(self):
         loop = task('image_harden', 'Write the SSH settings the benchmark reads from sshd_config')['loop']
         values = {item['key']: item['value'] for item in loop}

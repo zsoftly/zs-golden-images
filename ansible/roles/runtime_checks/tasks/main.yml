@@ -38,6 +38,25 @@
       - golden_lxc_ssh_socket_state.stdout == 'inactive'
       - golden_lxc_ssh_socket_enabled.stdout == 'disabled'
   when: golden_target == 'proxmox-lxc'
+- name: Validate the LXC system crontab after guest boot
+  when: golden_target == 'proxmox-lxc'
+  block:
+    - name: Read LXC system crontab metadata
+      ansible.builtin.stat:
+        path: /etc/crontab
+        follow: false
+        get_checksum: false
+        get_attributes: false
+        get_mime: false
+      register: golden_lxc_crontab
+    - name: Require a running cron service and a protected crontab
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.services['cron.service'].state == 'running'
+          - golden_lxc_crontab.stat.isreg | default(false)
+          - golden_lxc_crontab.stat.uid == 0
+          - golden_lxc_crontab.stat.gid == 0
+          - golden_lxc_crontab.stat.mode == '0600'
 - name: Require completed cloud-init on VMs
   ansible.builtin.command: cloud-init status --wait
   timeout: 180
