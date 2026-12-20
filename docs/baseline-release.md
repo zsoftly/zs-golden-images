@@ -104,7 +104,11 @@ The `proxmox-kvm` target uses diskimage-builder to create a QCOW2 disk. On a des
 
 ## GitHub Releases
 
-Publish each image when its own checks pass. The Cosign workflow uses GitHub Actions OIDC and runs only as `.github/workflows/sign-golden-image.yml` on protected `main`. Configure `golden-image-release` with a custom branch rule for `main`, named Security reviewers, prevention of self-review, and administrator bypass disabled. Enable `GOLDEN_IMAGE_RELEASE_ENVIRONMENT_READY` only after verifying those protections. The Terraform provider key is outside this workflow.
+Publish each image when its own checks pass. The Cosign workflow uses GitHub Actions OIDC and runs only as `.github/workflows/sign-golden-image.yml` on protected `main`. Configure `golden-image-release` with one custom branch rule for `main`, no required-reviewer rule, and enable `GOLDEN_IMAGE_RELEASE_ENVIRONMENT_READY` only after verifying those settings.
+
+After private Security acceptance is signed, Ditah personally merges one dedicated approval pull request that adds only `release-approvals/<release-tag>.sha256` and its detached ASCII-armored `.sha256.asc` signature. The workflow verifies the merger, scope, content, ancestry, and signature against the pinned public Security authorization role key before it signs. Do not merge an approval record on Ditah's behalf. A pull request that changes release code cannot approve a candidate. The Terraform provider key is outside this workflow.
+
+The public role key and its fingerprint are safe to distribute with the release code. Private acceptance, individual reviewer identity, and raw evidence remain in Security's private record. Security must complete a recorded review before changing the role key, fingerprint, signing workflow, verification code, or release environment. Security owns monitoring for the accepted residual risk of shared GitHub administration.
 
 Include the image, `release.json`, `SHA256SUMS`, `SHA256SUMS.sigstore.json`, `sbom.cdx.json`, and `provenance.json`. The checksum manifest covers the image, release metadata, SBOM, and provenance. The Sigstore bundle signs the manifest. Keep acceptance records and raw audit evidence private. Each asset must be smaller than 2 GiB. Public promotion checks whether immutable releases are enabled, which requires admin read access. [GitHub release asset limits](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas), [GitHub immutable release setting](https://docs.github.com/en/rest/repos/repos#check-if-immutable-releases-are-enabled-for-a-repository).
 
@@ -118,16 +122,18 @@ python3 scripts/release.py prepare-keyless "$CANDIDATE" "$APPROVAL" "$APPROVAL_S
 GOLDEN_APPLY=publish python3 scripts/release.py stage-keyless "$RELEASE_DIR"
 MANIFEST_SHA256=$(sha256sum "$RELEASE_DIR/SHA256SUMS" | cut -d ' ' -f 1)
 gh workflow run sign-golden-image.yml --repo zsoftly/zs-golden-images --ref main \
-  -f release_tag="$RELEASE_TAG" -f manifest_sha256="$MANIFEST_SHA256"
+  -f release_tag="$RELEASE_TAG" -f manifest_sha256="$MANIFEST_SHA256" \
+  -f approval_pr="$APPROVAL_PR"
 ```
 
-Use the tag printed by `stage-keyless` for `RELEASE_TAG`. The independent Security reviewer compares the run's artifact and manifest hashes with the private acceptance record. They enter `manifest-sha256:<digest>` as the GitHub environment approval comment, with the exact SHA-256 from the run summary. After the signing job succeeds, download and verify the bundle before publishing.
+Use the tag printed by `stage-keyless` for `RELEASE_TAG`. `APPROVAL_PR` is the number of Ditah's merged, release-specific approval pull request. The workflow verifies that the record contains the exact manifest digest at the approval merge commit and protected signing commit. After the signing job succeeds, download and verify the bundle before publishing.
 
 ```bash
 gh release download "$RELEASE_TAG" --repo zsoftly/zs-golden-images \
   --pattern SHA256SUMS.sigstore.json --dir "$RELEASE_DIR"
 python3 scripts/release.py verify-keyless "$RELEASE_DIR"
-GOLDEN_APPLY=publish python3 scripts/release.py publish-keyless "$RELEASE_DIR"
+GOLDEN_APPLY=publish python3 scripts/release.py publish-keyless "$RELEASE_DIR" \
+  --approval-pr "$APPROVAL_PR"
 ```
 
 `verify-keyless` requires Cosign in `PATH` and validates the fixed GitHub Actions certificate issuer and workflow identity. `inspect-keyless-github` and `sign-keyless-github` are workflow-only commands.
