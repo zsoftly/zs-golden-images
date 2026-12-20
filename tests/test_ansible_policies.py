@@ -37,6 +37,96 @@ class ImagePolicyTests(unittest.TestCase):
             self.assertIn(package, vm)
             self.assertNotIn(package, lxc)
 
+    def test_ubuntu_vm_chrony_sources_exclude_the_vendor_pool_after_upgrades(self):
+        block = task('image_harden', 'Configure chrony sources on VMs')['block']
+        configure = next(
+            item for item in block
+            if item['name'] == 'Disable Ubuntu chrony vendor pool management'
+        )
+        self.assertEqual(
+            configure['ansible.builtin.debconf'],
+            {
+                'name': 'chrony',
+                'question': 'chrony/configure_ubuntu_pools_in_sourcesd',
+                'vtype': 'boolean',
+                'value': 'false',
+            },
+        )
+        self.assertEqual(configure['when'], "golden_profile == 'ubuntu-26.04'")
+        remove = next(
+            item for item in block
+            if item['name'] == 'Remove the Ubuntu chrony vendor pool'
+        )
+        self.assertEqual(
+            remove['ansible.builtin.file'],
+            {
+                'path': '/etc/chrony/sources.d/ubuntu-ntp-pools.sources',
+                'state': 'absent',
+            },
+        )
+        self.assertEqual(remove['when'], "golden_profile == 'ubuntu-26.04'")
+
+    def test_vm_chrony_sources_exclude_dhcp_ntp_servers(self):
+        chrony = task('image_harden', 'Configure chrony sources on VMs')
+        self.assertEqual(chrony['when'], "golden_target != 'proxmox-lxc'")
+        block = chrony['block']
+        remove = next(
+            item for item in block
+            if item['name'] == 'Remove the DHCP chrony source directory'
+        )
+        self.assertEqual(remove['ansible.builtin.lineinfile'], {
+            'path': '/etc/chrony/chrony.conf',
+            'regexp': '^sourcedir\\s+/run/chrony-dhcp\\s*$',
+            'state': 'absent',
+        })
+        self.assertNotIn('when', remove)
+        approved = next(
+            item for item in block
+            if item['name'] == 'Load only the approved chrony source directory'
+        )
+        self.assertEqual(approved['ansible.builtin.lineinfile'], {
+            'path': '/etc/chrony/chrony.conf',
+            'regexp': '^sourcedir\\s+/etc/chrony/sources\\.d\\s*$',
+            'line': 'sourcedir /etc/chrony/sources.d',
+        })
+
+    def test_debian_vm_chrony_sources_exclude_the_packaged_pool(self):
+        block = task('image_harden', 'Configure chrony sources on VMs')['block']
+        remove = next(item for item in block if item['name'] == 'Remove the Debian chrony vendor pool')
+        self.assertEqual(remove['when'], "golden_profile == 'debian-13'")
+        self.assertEqual(remove['ansible.builtin.lineinfile'], {
+            'path': '/etc/chrony/chrony.conf',
+            'regexp': '^pool\\s+2\\.debian\\.pool\\.ntp\\.org\\s+iburst\\s*$',
+            'state': 'absent',
+        })
+
+    def test_debian_vm_disables_multicast_name_resolution(self):
+        block = task('image_harden', 'Configure chrony sources on VMs')['block']
+        directory = next(
+            item for item in block
+            if item['name'] == 'Create the Debian resolved configuration directory'
+        )
+        self.assertEqual(directory['when'], "golden_profile == 'debian-13'")
+        self.assertEqual(directory['ansible.builtin.file'], {
+            'path': '/etc/systemd/resolved.conf.d',
+            'state': 'directory',
+            'owner': 'root',
+            'group': 'root',
+            'mode': '0755',
+        })
+        drop_in = next(
+            item for item in block
+            if item['name'] == 'Disable Debian multicast name resolution on VMs'
+        )
+        self.assertEqual(drop_in['when'], "golden_profile == 'debian-13'")
+        self.assertEqual(drop_in['ansible.builtin.copy'], {
+            'dest': '/etc/systemd/resolved.conf.d/60-zs-golden-images.conf',
+            'owner': 'root',
+            'group': 'root',
+            'mode': '0644',
+            'content': '[Resolve]\nLLMNR=no\nMulticastDNS=no\n',
+        })
+
     def test_password_dictionary_is_installed_for_every_image(self):
         data = task('image_configure', 'Install shared image packages without starting services')['ansible.builtin.apt']
         env = jinja2.nativetypes.NativeEnvironment(undefined=jinja2.StrictUndefined)
