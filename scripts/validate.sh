@@ -6,7 +6,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
   exit 1
 }
 python=${PYTHON:-python3}
-for dependency in "$python" ansible-playbook shellcheck jq rg; do
+for dependency in "$python" ansible-playbook gpg shellcheck jq rg; do
   command -v "$dependency" >/dev/null || { printf '[FAIL] Missing tool: %s\n' "$dependency" >&2; exit 1; }
 done
 export PYTHONDONTWRITEBYTECODE=1

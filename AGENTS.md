@@ -14,7 +14,9 @@ For each release, ZSoftly Security assigns an independent reviewer who did not i
 
 New public releases use GitHub Actions OIDC keyless signing with Cosign. Only `.github/workflows/sign-golden-image.yml` from protected `main` may sign them, through the `golden-image-release` environment. Configure that environment with one custom branch policy for `main` and no required-reviewer rule.
 
-After Security's private GPG acceptance review, Ditah personally merges a dedicated approval pull request that adds only `release-approvals/<release-tag>.sha256` with the exact `SHA256SUMS` digest. The workflow verifies that pull request, its sole file, its merger, and its content at both the approval merge commit and protected `main`. Do not merge an approval record on Ditah's behalf. A code enablement pull request never approves an image.
+After Security's private GPG acceptance review, Ditah personally merges a dedicated approval pull request that adds `release-approvals/<release-tag>.sha256` and its detached ASCII-armored `.sha256.asc` signature. The workflow verifies both files, the pull request merger, their content at the approval merge commit and protected `main`, and the signature against the pinned public Security authorization role key. Do not merge an approval record on Ditah's behalf. A code enablement pull request never approves an image.
+
+The public role key and its fingerprint may be stored in the repository. Keep the private acceptance, individual reviewer identity, and raw evidence private. Security must record a separate review before changing the role key, its fingerprint, signing workflow, verification code, or release environment. Shared GitHub administration remains a residual risk; Security owns its audit monitoring.
 
 The workflow certificate identity is `https://github.com/zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main` and its issuer is `https://token.actions.githubusercontent.com`. Do not reuse the Terraform provider GPG key or any other long-lived signing key for new public releases. Older GPG-signed releases remain verifiable under their historical procedure only.
 

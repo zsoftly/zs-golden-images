@@ -180,7 +180,9 @@ Keep acceptance evidence and reviewer identity in the private Security record. T
 
 New public releases use the keyless release commands `prepare-keyless`, `stage-keyless`, `verify-keyless`, and `publish-keyless`. They are signed by Cosign with GitHub Actions OIDC only from `.github/workflows/sign-golden-image.yml` on protected `main`, through the `golden-image-release` environment. Configure the environment with one custom branch policy for `main` and no required-reviewer rule.
 
-Security reviews and signs the private acceptance first. Ditah then personally merges a dedicated approval pull request that adds only `release-approvals/<release-tag>.sha256` containing the exact `SHA256SUMS` digest. Do not merge this approval record on Ditah's behalf. A pull request that enables or changes release code never approves an image.
+Security reviews and signs the private acceptance first. Security signs the exact manifest digest with its separately reviewed authorization role key. The workflow verifies that signature with the pinned public role key. Ditah then personally merges a dedicated approval pull request containing only `release-approvals/<release-tag>.sha256` and its detached ASCII-armored `.sha256.asc` signature. Do not merge this approval record on Ditah's behalf. A pull request that enables or changes release code never approves an image.
+
+The pinned public role key and its fingerprint are repository files; they contain no private acceptance material. Individual reviewer identity stays in Security's private record. Security records a separate review before changing that key, its fingerprint, the signing workflow, verification code, or release environment. Security also owns audit monitoring for the residual risk of shared GitHub administration.
 
 Do not use the Terraform provider GPG key or any other long-lived GPG key for a new public release.
 
@@ -196,7 +198,7 @@ gh workflow run sign-golden-image.yml --repo zsoftly/zs-golden-images --ref main
   -f approval_pr="$APPROVAL_PR"
 ```
 
-Use the tag printed by `stage-keyless` for `RELEASE_TAG`. Give `APPROVAL_PR` the number of Ditah's merged approval pull request. The workflow checks that it was merged to protected `main` by Ditah, changed only the release-specific digest file, and contains the exact manifest digest at the merge commit and signing commit. After the signing job succeeds, download and verify the bundle before publishing.
+Use the tag printed by `stage-keyless` for `RELEASE_TAG`. Give `APPROVAL_PR` the number of Ditah's merged approval pull request. The workflow checks that it was merged to protected `main` by Ditah, added only the digest and detached signature, and contains identical signed digest records at the merge and signing commits. After the signing job succeeds, download and verify the bundle before publishing.
 
 ```bash
 gh release download "$RELEASE_TAG" --repo zsoftly/zs-golden-images \

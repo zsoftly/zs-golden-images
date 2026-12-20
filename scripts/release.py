@@ -51,6 +51,12 @@ TARGET_CHECKS = {
 GITHUB_REPOSITORY = "zsoftly/zs-golden-images"
 GITHUB_RELEASE_APPROVER_ID = 199183776
 RELEASE_APPROVAL_DIRECTORY = "release-approvals"
+RELEASE_ENVIRONMENT = "golden-image-release"
+SECURITY_AUTHORIZATION_KEY = (
+    REPO / RELEASE_APPROVAL_DIRECTORY / "security-authorization.asc"
+)
+# Security supplies the full primary fingerprint with its separately reviewed role key.
+SECURITY_AUTHORIZATION_FINGERPRINT = "12A45B1703FC4B7A5F3B9EA774FFACF3A95F0027"
 GITHUB_MAX_ASSET = 2 * 1024**3
 SIGSTORE_ISSUER = "https://token.actions.githubusercontent.com"
 SIGSTORE_IDENTITY = (
@@ -132,7 +138,9 @@ def run(argv):
 
 
 def fingerprint(value):
-    require(bool(re.fullmatch(r"[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}", value)),
+    require(isinstance(value, str) and bool(
+        re.fullmatch(r"[A-Fa-f0-9]{40}|[A-Fa-f0-9]{64}", value)
+    ),
             "Use a full trusted OpenPGP fingerprint")
     return value.upper()
 
@@ -155,6 +163,59 @@ def verify_snapshot_signature(data, signature, expected, home):
         snapshot_path = Path(temporary) / "approval.json"
         snapshot_path.write_bytes(data)
         verify_signature(snapshot_path, signature, expected, home)
+
+
+def authorization_trust(fingerprint_value, public_key):
+    trusted_fingerprint = fingerprint(fingerprint_value)
+    require(
+        isinstance(public_key, str)
+        and 0 < len(public_key) <= 64 * 1024
+        and "-----BEGIN PGP PUBLIC KEY BLOCK-----" in public_key
+        and "-----END PGP PUBLIC KEY BLOCK-----" in public_key,
+        "Release authorization public key is missing or malformed",
+    )
+    return trusted_fingerprint, public_key
+
+
+def verify_release_authorization(data, signature, trusted_fingerprint, public_key):
+    require(
+        signature.startswith(b"-----BEGIN PGP SIGNATURE-----\n")
+        and signature.rstrip().endswith(b"-----END PGP SIGNATURE-----"),
+        "Release authorization signature must be ASCII-armored",
+    )
+    trusted_fingerprint, public_key = authorization_trust(
+        trusted_fingerprint, public_key
+    )
+    with tempfile.TemporaryDirectory() as temporary:
+        home = Path(temporary) / "gnupg"
+        home.mkdir(mode=0o700)
+        key = home / "authorization.asc"
+        approval = Path(temporary) / "approval.sha256"
+        detached_signature = Path(temporary) / "approval.sha256.asc"
+        key.write_text(public_key)
+        approval.write_bytes(data)
+        detached_signature.write_bytes(signature)
+        for path in (key, approval, detached_signature):
+            path.chmod(0o600)
+        run(["gpg", "--batch", "--homedir", home, "--import", key])
+        output = run(["gpg", "--batch", "--homedir", home, "--with-colons",
+                      "--list-keys"])
+        records = [line.split(":") for line in output.splitlines()]
+        primary_fingerprints = []
+        for index, fields in enumerate(records):
+            if fields[0] == "pub":
+                require(
+                    index + 1 < len(records)
+                    and records[index + 1][0] == "fpr"
+                    and len(records[index + 1]) > 9,
+                    "Release authorization public key is malformed",
+                )
+                primary_fingerprints.append(records[index + 1][9].upper())
+        require(
+            primary_fingerprints == [trusted_fingerprint],
+            "Release authorization public key does not match the trusted fingerprint",
+        )
+        verify_signature(approval, detached_signature, trusted_fingerprint, home)
 
 
 def candidate(path, *, with_snapshot=False):
@@ -1175,6 +1236,10 @@ def release_approval_path(tag):
     return f"{RELEASE_APPROVAL_DIRECTORY}/{tag}.sha256"
 
 
+def release_approval_signature_path(tag):
+    return f"{release_approval_path(tag)}.asc"
+
+
 def github_file(path, ref):
     contents = github_api(f"contents/{path}?ref={ref}")
     require(
@@ -1190,7 +1255,25 @@ def github_file(path, ref):
         raise ValueError("Release approval record is not valid base64") from error
 
 
-def verify_release_approval(tag, manifest_sha256, approval_pr, signing_commit):
+def configured_release_authorization_trust():
+    return authorization_trust(
+        SECURITY_AUTHORIZATION_FINGERPRINT,
+        regular(SECURITY_AUTHORIZATION_KEY).read_text(),
+    )
+
+
+def verify_authorization_key_at_commit(commit):
+    require(
+        github_file(
+            f"{RELEASE_APPROVAL_DIRECTORY}/security-authorization.asc", commit
+        ) == snapshot(SECURITY_AUTHORIZATION_KEY),
+        "Release authorization key differs from the protected signing commit",
+    )
+
+
+def verify_release_approval(
+    tag, manifest_sha256, approval_pr, signing_commit, trusted_fingerprint, public_key
+):
     require(
         isinstance(approval_pr, int) and approval_pr > 0,
         "Release approval pull request number must be positive",
@@ -1217,27 +1300,37 @@ def verify_release_approval(tag, manifest_sha256, approval_pr, signing_commit):
         "Release approval must be merged to main by the authorized administrator",
     )
     path = release_approval_path(tag)
+    signature_path = release_approval_signature_path(tag)
     files = github_list(f"pulls/{approval_pr}/files?per_page=100")
     require(
-        approval.get("changed_files") == 1
-        and len(files) == 1
-        and files[0].get("filename") == path
-        and files[0].get("status") == "added"
-        and "previous_filename" not in files[0],
-        "Release approval pull request must add only its manifest record",
+        approval.get("changed_files") == 2
+        and len(files) == 2
+        and {
+            item.get("filename") for item in files
+        } == {path, signature_path}
+        and all(
+            item.get("status") == "added" and "previous_filename" not in item
+            for item in files
+        ),
+        "Release approval pull request must add only its manifest record and signature",
     )
     expected = f"{manifest_sha256}\n".encode()
+    approval_record = github_file(path, merge_commit)
+    approval_signature = github_file(signature_path, merge_commit)
     require(
-        github_file(path, merge_commit) == expected
-        and github_file(path, signing_commit) == expected,
+        approval_record == expected
+        and github_file(path, signing_commit) == approval_record
+        and github_file(signature_path, signing_commit) == approval_signature,
         "Release approval record does not match the exact manifest digest",
+    )
+    verify_release_authorization(
+        approval_record, approval_signature, trusted_fingerprint, public_key
     )
     verify_build_ancestry(merge_commit, signing_commit)
 
 
 def verify_release_environment():
-    environment_name = "golden-image-release"
-    environment_endpoint = f"environments/{environment_name}"
+    environment_endpoint = f"environments/{RELEASE_ENVIRONMENT}"
     environment = github_api(environment_endpoint)
     policies = github_api(f"{environment_endpoint}/deployment-branch-policies")
     require(
@@ -1326,10 +1419,13 @@ def sign_keyless_github(args):
         "Invalid manifest SHA256",
     )
     signing_commit = protected_main_commit(os.environ.get("GITHUB_SHA", ""))
-    verify_release_approval(
-        args.tag, args.manifest_sha256, args.approval_pr, signing_commit
-    )
     verify_release_environment()
+    trusted_fingerprint, public_key = configured_release_authorization_trust()
+    verify_authorization_key_at_commit(signing_commit)
+    verify_release_approval(
+        args.tag, args.manifest_sha256, args.approval_pr, signing_commit,
+        trusted_fingerprint, public_key,
+    )
     releases = [
         item for item in github_list("releases") if item["tag_name"] == args.tag
     ]
@@ -1356,6 +1452,13 @@ def sign_keyless_github(args):
         )
         candidate_run(provenance, data["source_commit"])
         verify_release_environment()
+        trusted_fingerprint, public_key = configured_release_authorization_trust()
+        protected_main_commit(signing_commit)
+        verify_authorization_key_at_commit(signing_commit)
+        verify_release_approval(
+            args.tag, args.manifest_sha256, args.approval_pr, signing_commit,
+            trusted_fingerprint, public_key,
+        )
         _, expected = keyless_assets(directory, data)
         github_release_assets(release["id"], expected, complete=True)
         bundle = directory / SIGSTORE_BUNDLE
@@ -1413,10 +1516,13 @@ def inspect_keyless_github(args):
         "Invalid manifest SHA256",
     )
     signing_commit = protected_main_commit(os.environ.get("GITHUB_SHA", ""))
-    verify_release_approval(
-        args.tag, args.manifest_sha256, args.approval_pr, signing_commit
-    )
     verify_release_environment()
+    trusted_fingerprint, public_key = configured_release_authorization_trust()
+    verify_authorization_key_at_commit(signing_commit)
+    verify_release_approval(
+        args.tag, args.manifest_sha256, args.approval_pr, signing_commit,
+        trusted_fingerprint, public_key,
+    )
     releases = [
         item for item in github_list("releases") if item["tag_name"] == args.tag
     ]
@@ -1461,8 +1567,12 @@ def publish_keyless(args):
     )
     tag = keyless_tag(data)
     signing_commit = protected_main_commit()
+    verify_release_environment()
+    trusted_fingerprint, public_key = configured_release_authorization_trust()
+    verify_authorization_key_at_commit(signing_commit)
     verify_release_approval(
-        tag, digest(directory / "SHA256SUMS"), args.approval_pr, signing_commit
+        tag, digest(directory / "SHA256SUMS"), args.approval_pr, signing_commit,
+        trusted_fingerprint, public_key,
     )
     verify_build_ancestry(data["source_commit"], signing_commit)
     _, expected = keyless_assets(directory, data, signed=True)
@@ -1486,6 +1596,14 @@ def publish_keyless(args):
     github_tag(tag, data["source_commit"])
     release = releases[0]
     github_release_assets(release["id"], expected, complete=True)
+    verify_release_environment()
+    trusted_fingerprint, public_key = configured_release_authorization_trust()
+    protected_main_commit(signing_commit)
+    verify_authorization_key_at_commit(signing_commit)
+    verify_release_approval(
+        tag, digest(directory / "SHA256SUMS"), args.approval_pr, signing_commit,
+        trusted_fingerprint, public_key,
+    )
     published = github_api(
         f"releases/{release['id']}",
         "-X",
