@@ -35,7 +35,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       actions: read
-      contents: read
+      # GitHub lists draft releases only for callers with push access.
+      contents: write
       pull-requests: read
     steps:
       - name: Check out the protected release code
