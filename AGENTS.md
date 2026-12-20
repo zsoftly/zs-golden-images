@@ -12,7 +12,11 @@ For each build, use a root-owned approval record tied to the exact reviewed sour
 
 For each release, ZSoftly Security assigns an independent reviewer who did not implement the candidate. The reviewer records a digest-bound signed acceptance for the exact artifact, source commit, and evidence set. Keep the acceptance, raw audit material, reviewer identity, and reviewer comments in the private Security record. Never place them in the public release, workflow logs, pull requests, or repository.
 
-New public releases use GitHub Actions OIDC keyless signing with Cosign. Only `.github/workflows/sign-golden-image.yml` from protected `main` may sign them, through the `golden-image-release` environment. That environment must restrict deployments to `main`, require Security's independent reviewers, and prevent self-review. The workflow certificate identity is `https://github.com/zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main` and its issuer is `https://token.actions.githubusercontent.com`. Do not reuse the Terraform provider GPG key or any other long-lived signing key for new public releases. Older GPG-signed releases remain verifiable under their historical procedure only.
+New public releases use GitHub Actions OIDC keyless signing with Cosign. Only `.github/workflows/sign-golden-image.yml` from protected `main` may sign them, through the `golden-image-release` environment. Configure that environment with one custom branch policy for `main` and no required-reviewer rule.
+
+After Security's private GPG acceptance review, Ditah personally merges a dedicated approval pull request that adds only `release-approvals/<release-tag>.sha256` with the exact `SHA256SUMS` digest. The workflow verifies that pull request, its sole file, its merger, and its content at both the approval merge commit and protected `main`. Do not merge an approval record on Ditah's behalf. A code enablement pull request never approves an image.
+
+The workflow certificate identity is `https://github.com/zsoftly/zs-golden-images/.github/workflows/sign-golden-image.yml@refs/heads/main` and its issuer is `https://token.actions.githubusercontent.com`. Do not reuse the Terraform provider GPG key or any other long-lived signing key for new public releases. Older GPG-signed releases remain verifiable under their historical procedure only.
 
 Before publication, verify boot and platform evidence, complete the ZSoftly baseline assessment, and verify signatures, checksums, and release-tool checks. Publish each qualifying image independently.
 
