@@ -58,10 +58,51 @@
           - golden_lxc_crontab.stat.gid == 0
           - golden_lxc_crontab.stat.mode == '0600'
 - name: Require completed cloud-init on VMs
-  ansible.builtin.command: cloud-init status --wait
-  timeout: 180
-  changed_when: false
   when: golden_target != 'proxmox-lxc'
+  block:
+    - name: Read the cloud-init completion report
+      ansible.builtin.command:
+        argv: [cloud-init, status, --wait, --format, json]
+      register: golden_cloud_init
+      timeout: 180
+      changed_when: false
+      failed_when: false
+    - name: Parse the cloud-init completion report
+      ansible.builtin.set_fact:
+        golden_cloud_init_report: "{{ golden_cloud_init.stdout | from_json }}"
+    - name: Require an accepted completed cloud-init report
+      ansible.builtin.assert:
+        that:
+          - golden_cloud_init.rc in [0, 2]
+          - golden_cloud_init_report is mapping
+          - golden_cloud_init_report.status == 'done'
+          - golden_cloud_init_report.errors == []
+          - golden_cloud_init.rc == 2 or golden_cloud_init_report.recoverable_errors == {}
+    - name: Require the known Proxmox NoCloud deprecation only
+      ansible.builtin.assert:
+        that:
+          - golden_target == 'proxmox-kvm'
+          - golden_cloud_init_report.datasource | lower == 'nocloud'
+          - golden_cloud_init_report.detail == 'DataSourceNoCloud [seed=/dev/sr0]'
+          - golden_cloud_init_report.extended_status == 'degraded done'
+          - >-
+            golden_cloud_init_report.recoverable_errors ==
+            {'DEPRECATED': [golden_cloud_init_deprecation, golden_cloud_init_deprecation]}
+          - golden_cloud_init_report['init-local'].errors == []
+          - golden_cloud_init_report['init-local'].recoverable_errors == {}
+          - golden_cloud_init_report['init'].errors == []
+          - >-
+            golden_cloud_init_report['init'].recoverable_errors ==
+            {'DEPRECATED': [golden_cloud_init_deprecation]}
+          - golden_cloud_init_report['modules-config'].errors == []
+          - >-
+            golden_cloud_init_report['modules-config'].recoverable_errors ==
+            {'DEPRECATED': [golden_cloud_init_deprecation]}
+          - golden_cloud_init_report['modules-final'].errors == []
+          - golden_cloud_init_report['modules-final'].recoverable_errors == {}
+      vars:
+        golden_cloud_init_deprecation: "'user' of type string is deprecated in 22.2 and scheduled to be removed in 27.2. Use 'users' list instead."
+      when: golden_cloud_init.rc == 2
 - name: Verify PAM password quality is active
   ansible.builtin.command: grep -E ^password.*pam_pwquality.so /etc/pam.d/common-password
   changed_when: false

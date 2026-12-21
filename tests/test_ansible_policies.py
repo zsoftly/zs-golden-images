@@ -883,7 +883,119 @@ class ImagePolicyTests(unittest.TestCase):
         self.assertIn('toolchain:$toolchain[0]', pipeline)
 
     def test_cloud_init_runtime_wait_has_deadline(self):
-        self.assertEqual(task('runtime_checks', 'Require completed cloud-init on VMs')['timeout'], 180)
+        runtime = task('runtime_checks', 'Require completed cloud-init on VMs')
+        command = runtime['block'][0]
+        self.assertEqual(command['timeout'], 180)
+        self.assertEqual(
+            command['ansible.builtin.command']['argv'],
+            ['cloud-init', 'status', '--wait', '--format', 'json'],
+        )
+        self.assertFalse(command['failed_when'])
+
+    def test_cloud_init_runtime_rejects_unrecognized_degraded_reports(self):
+        runtime = task('runtime_checks', 'Require completed cloud-init on VMs')
+        deprecation = (
+            "'user' of type string is deprecated in 22.2 and scheduled to be removed in "
+            "27.2. Use 'users' list instead."
+        )
+        clean = {'status': 'done', 'errors': [], 'recoverable_errors': {}}
+        degraded = {
+            'status': 'done',
+            'extended_status': 'degraded done',
+            'datasource': 'NoCloud',
+            'detail': 'DataSourceNoCloud [seed=/dev/sr0]',
+            'errors': [],
+            'recoverable_errors': {'DEPRECATED': [deprecation, deprecation]},
+            'init-local': {'errors': [], 'recoverable_errors': {}},
+            'init': {'errors': [], 'recoverable_errors': {'DEPRECATED': [deprecation]}},
+            'modules-config': {
+                'errors': [],
+                'recoverable_errors': {'DEPRECATED': [deprecation]},
+            },
+            'modules-final': {'errors': [], 'recoverable_errors': {}},
+        }
+
+        def run_report(target, returncode, report):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                binary = root / 'cloud-init'
+                binary.write_text(
+                    '#!/bin/sh\nprintf \'%s\\n\' "$CLOUD_INIT_REPORT"\nexit "$CLOUD_INIT_RC"\n'
+                )
+                binary.chmod(0o700)
+                play = [
+                    {
+                        'hosts': 'localhost',
+                        'connection': 'local',
+                        'gather_facts': False,
+                        'vars': {'golden_target': target},
+                        'environment': {
+                            'PATH': directory + os.pathsep + os.environ['PATH'],
+                            'CLOUD_INIT_REPORT': report
+                            if isinstance(report, str)
+                            else json.dumps(report),
+                            'CLOUD_INIT_RC': str(returncode),
+                        },
+                        'tasks': [runtime],
+                    }
+                ]
+                path = root / 'play.yml'
+                path.write_text(yaml.safe_dump(play, sort_keys=False))
+                return subprocess.run(
+                    ['ansible-playbook', '-i', 'localhost,', str(path)],
+                    capture_output=True,
+                    text=True,
+                )
+
+        for target, returncode, report in (
+            ('proxmox-kvm', 0, clean),
+            ('cloudstack-kvm', 0, clean),
+            ('proxmox-kvm', 2, degraded),
+        ):
+            with self.subTest(target=target, returncode=returncode, report=report):
+                result = run_report(target, returncode, report)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        rejected = (
+            ('proxmox-kvm', 1, clean),
+            ('proxmox-kvm', 0, {**clean, 'errors': ['failure']}),
+            (
+                'proxmox-kvm',
+                2,
+                {**degraded, 'recoverable_errors': {'DEPRECATED': ['unknown']}},
+            ),
+            ('cloudstack-kvm', 2, degraded),
+            (
+                'proxmox-kvm',
+                2,
+                {**degraded, 'detail': 'DataSourceNoCloud [seed=/dev/sr1]'},
+            ),
+            ('proxmox-kvm', 0, {**clean, 'status': 'running'}),
+            (
+                'proxmox-kvm',
+                2,
+                {
+                    **degraded,
+                    'init-local': {
+                        'errors': [],
+                        'recoverable_errors': {'DEPRECATED': [deprecation]},
+                    },
+                },
+            ),
+            (
+                'proxmox-kvm',
+                2,
+                {
+                    **degraded,
+                    'modules-final': {'errors': ['failure'], 'recoverable_errors': {}},
+                },
+            ),
+            ('proxmox-kvm', 0, 'not json'),
+        )
+        for target, returncode, report in rejected:
+            with self.subTest(target=target, returncode=returncode, report=report):
+                result = run_report(target, returncode, report)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_native_builder_uses_upstream_build_tags(self):
         build = task('builder', 'Build the pinned native executable')
